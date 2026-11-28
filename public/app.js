@@ -1732,6 +1732,24 @@
     const tone = f.status === 'scheduled' && f.delayMin ? 's-assigned' : FLIGHT_TONE[f.status];
     return `<span class="pill ${tone}">${esc(f.label)}${f.delayMin && f.status !== 'cancelled' ? ` +${f.delayMin} min` : ''}</span>`;
   }
+  // Flight status for chauffeurs (Dawit 2026-11-28): status, new time, where to wait.
+  function driverFlight(t) {
+    const f = t.flightInfo;
+    if (!t.flight) return '';
+    if (!f) return `<div class="drvflight"><div class="spread"><b class="mono">✈ ${esc(t.flight)}</b></div></div>`;
+    const arr = f.kind === 'arrival';
+    const moved = f.estimated && f.scheduled && f.estimated !== f.scheduled && (f.delayMin || f.earlyMin);
+    const when = f.status === 'landed' ? 'Landed' : f.status === 'departed' ? 'Departed' : arr ? 'Lands' : 'Departs';
+    const where = [f.terminal ? 'Terminal ' + esc(f.terminal) : '', f.gate ? 'Gate ' + esc(f.gate) : '', f.claim ? 'Bag claim ' + esc(f.claim) : ''].filter(Boolean).join(' · ');
+    const mins = f.checkedAt ? Math.max(0, Math.round((Date.now() - new Date(f.checkedAt)) / 60000)) : null;
+    const live = f.source !== 'flightaware' || f.airport;
+    return `<div class="drvflight ${f.status === 'cancelled' ? 'bad' : f.delayMin ? 'late' : ''}">
+      <div class="spread"><b class="mono">✈ ${esc(f.flight || t.flight)}</b>${flightPill(f)}</div>
+      ${live ? `<div>${when} <b>${esc(fmtTime(f.estimated))}</b>${moved ? ` <span class="faint">(was ${esc(fmtTime(f.scheduled))})</span>` : ''}${f.earlyMin >= 5 && f.status !== 'cancelled' ? ` <span class="muted">· ${f.earlyMin} min early</span>` : ''}</div>` : ''}
+      ${where ? `<div class="small">${where}</div>` : ''}
+      ${live && mins != null ? `<div class="small faint">Checked ${mins < 1 ? 'just now' : mins + ' min ago'}</div>` : ''}
+    </div>`;
+  }
   function flightBox(f, opts) {
     if (!f) return '';
     if (f.error) return `<div class="note">${esc(f.error)}</div>`;
@@ -1739,7 +1757,7 @@
     return `<div class="flightbox">
       <div class="spread"><span><b class="mono">${esc(f.flight)}</b> <span class="muted small">${esc(f.airline)}</span></span>${flightPill(f)}</div>
       <dl class="kv small"><dt>${arr ? 'Lands' : 'Departs'}${f.airport ? ' ' + esc(f.airport) : ''}</dt><dd>${f.delayMin ? `<s class="faint">${esc(fmtTime(f.scheduled))}</s> ` : ''}<b>${esc(fmtTime(f.estimated))}</b> ${esc(fmtDate(f.estimated))}</dd>
-        <dt>Terminal</dt><dd>${esc(f.terminal)}${f.claim ? ` · baggage claim ${f.claim}` : ''}</dd></dl>
+        <dt>Terminal</dt><dd>${esc(f.terminal || '–')}${f.gate ? ` · gate ${esc(f.gate)}` : ''}${f.claim ? ` · baggage claim ${esc(f.claim)}` : ''}</dd></dl>
       ${opts && opts.note ? `<p class="small faint">${esc(opts.note)}</p>` : ''}</div>`;
   }
   // Customers see the fare as one "Ride fare" line; the office sees how it was worked out.
@@ -3509,15 +3527,13 @@
   // Full details of one of the driver's rides, opened by tapping it (Dawit 2026-11-08).
   function driverTripModal(t) {
     if (!t) return;
-    const fl = t.flightInfo ? `${esc(t.flight)} ${t.flightInfo.kind === 'arrival' ? 'lands' : 'departs'} ${esc(fmtTime(t.flightInfo.estimated))}${t.flightInfo.terminal ? ` · Terminal ${esc(t.flightInfo.terminal)}` : ''}${t.flightInfo.claim ? ` · claim ${t.flightInfo.claim}` : ''}` : (t.flight ? esc(t.flight) : '');
     const fare = t.farmIn ? `Billed to ${esc(t.farmIn.fromName)}. Don't collect payment.` : t.pay ? `<span class="num">${money(t.price.total)}</span> · paid by card. Don't take payment.` : `<span class="num">${money(t.price.total)}</span> · the office handles payment. Don't take payment.`;
     const m = openModal({ title: `${t.ref} · ${fmtDT(t.pickupAt)}`, body: `<div class="stack" style="gap:12px">
       <div class="spread"><b style="font-size:18px">${esc(fmtTime(t.pickupAt))} <span class="muted" style="font-weight:500;font-size:14px">${esc(fmtDate(t.pickupAt))}</span></b>${pill(t)}</div>
       ${t.pickupAt !== t.scheduledPickupAt ? `<div class="note small">Pickup moved from ${esc(fmtTime(t.scheduledPickupAt))} to match the flight.</div>` : ''}
-      ${routeHtml(t)}
+      ${routeHtml(t)}${driverFlight(t)}
       <dl class="kv"><dt>Passenger</dt><dd>${esc(t.passengerName || '')} · ${t.passengers} pax</dd>
         ${t.passengerPhone ? `<dt>Phone</dt><dd class="mono"><a href="tel:${esc(t.passengerPhone)}">${esc(t.passengerPhone)}</a></dd>` : ''}
-        ${fl ? `<dt>Flight</dt><dd>${fl}</dd>` : ''}
         <dt>Vehicle</dt><dd>${esc(t.vehicle ? `${t.vehicle.name}${t.vehicle.plate ? ' · ' + t.vehicle.plate : ''}` : t.vehicleType)}</dd>
         <dt>Service</dt><dd>${esc(t.serviceLabel)}${t.service === 'hourly' ? `, ${t.hours} h` : ''}</dd>
         ${extrasList(t).length ? `<dt>Requests</dt><dd>${esc(extrasList(t).join(' · '))}</dd>` : ''}
@@ -3594,7 +3610,7 @@
       const missed = trips.filter((t) => t.status === 'accepted' && !stillUpcoming(t)).reverse();
       const past = trips.filter((t) => t.status === 'completed').reverse();
       const done = allPast ? past : past.slice(0, 5);
-      const flightLine = (t) => t.flightInfo ? `<div class="row small">${flightPill(t.flightInfo)}<span class="muted">${esc(t.flight)} ${t.flightInfo.kind === 'arrival' ? 'lands' : 'departs'} ${esc(fmtTime(t.flightInfo.estimated))}${t.flightInfo.terminal ? ` · Terminal ${esc(t.flightInfo.terminal)}` : ''}${t.flightInfo.claim ? ` · claim ${t.flightInfo.claim}` : ''}</span></div>` : '';
+      const flightLine = driverFlight;
       v.innerHTML = `
         <div class="stack" style="gap:18px">
           <div class="spread"><div><h1>${esc(me.name.split(' ')[0])}'s trips</h1><p class="muted small">${esc(session.company.name)}</p></div>
