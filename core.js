@@ -563,7 +563,7 @@
     return {
       flight: code, airline: AIRLINES[code.slice(0, 2)] || code.slice(0, 2), kind, airport: airport || '',
       scheduled: sched.toISOString(), estimated: est.toISOString(), delayMin: delay, status, label,
-      terminal: String.fromCharCode(65 + (h >>> 3) % 4), claim: kind === 'arrival' ? 1 + ((h >>> 5) % 12) : null,
+      terminal: String.fromCharCode(65 + (h >>> 3) % 4), gate: String.fromCharCode(65 + (h >>> 3) % 4) + (1 + ((h >>> 7) % 30)), claim: kind === 'arrival' ? 1 + ((h >>> 5) % 12) : null,
       checkedAt: nowDate.toISOString(),
     };
   }

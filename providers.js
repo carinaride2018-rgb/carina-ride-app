@@ -380,15 +380,17 @@ function createProviders(rawEnv, opts) {
     if (!best || diff > 8 * 3600e3) return placeholder(f.error ? 'Flight data unavailable' : 'Flight not found on this day');
     const sched = best[sk];
     const est = kind === 'arrival' ? (best.actual_in || best.estimated_in || best.actual_on || best.estimated_on || sched) : (best.actual_out || best.estimated_out || sched);
-    const delayMin = Math.max(0, Math.round((new Date(est) - new Date(sched)) / 60000));
+    const diffMin = Math.round((new Date(est) - new Date(sched)) / 60000);
+    const delayMin = Math.max(0, diffMin), earlyMin = Math.max(0, -diffMin);
     const status = best.cancelled ? 'cancelled'
       : kind === 'arrival' ? (best.actual_in || best.actual_on ? 'landed' : best.actual_off || best.actual_out ? 'in_air' : 'scheduled')
       : (best.actual_out || best.actual_off ? 'departed' : 'scheduled');
     const label = { cancelled: 'Cancelled', landed: 'Landed', departed: 'Departed', in_air: 'In the air', scheduled: delayMin ? 'Delayed' : 'On time' }[status];
     const ap = kind === 'arrival' ? best.destination : best.origin;
     return {
-      scheduled: new Date(sched).toISOString(), estimated: new Date(est).toISOString(), delayMin, status, label,
+      scheduled: new Date(sched).toISOString(), estimated: new Date(est).toISOString(), delayMin, earlyMin, status, label,
       airport: (ap && (ap.code_iata || ap.code)) || '', terminal: (kind === 'arrival' ? best.terminal_destination : best.terminal_origin) || '',
+      gate: (kind === 'arrival' ? best.gate_destination : best.gate_origin) || '',
       claim: kind === 'arrival' ? best.baggage_claim || null : null, checkedAt: new Date(f.at).toISOString(), source: 'flightaware',
       // Where a departing flight lands and when, for the "ride when you land" offer.
       ...(kind !== 'arrival' && best.destination ? { destination: best.destination.code_iata || '', arrives: best.scheduled_in || best.scheduled_on || null } : {}),
