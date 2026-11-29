@@ -92,7 +92,7 @@
   };
   const MSG_WORDS = ['company', 'ref', 'passenger', 'pickup_time', 'pickup', 'dropoff', 'vehicle_type', 'passengers', 'ride', 'driver', 'driver_first', 'driver_and', 'vehicle', 'plate', 'vehicle_line', 'car_line', 'total', 'phone', 'flight', 'track_link', 'review_link', 'review_links', 'call_line', 'wrong_line', 'dropoff_line', 'flight_line', 'flight_short_line', 'flight_track_line', 'chauffeur_line', 'track_line', 'landing_line', 'landing_short_line', 'waited', 'fee', 'fee_line', 'amount', 'last4', 'extras', 'card_link', 'hi_name', 'dropoff_to', 'signer', 'contact', 'passenger_name', 'cellphone', 'destination', 'flight_info_line', 'vehicle_choice', 'passenger_count', 'bag_count', 'landing_block', 'chauffeur_block', 'track_block', 'flight_remind_line', 'chauffeur_info_line'];
   const INCIDENT_KINDS = { accident: 'Accident', damage: 'Vehicle damage', injury: 'Injury', complaint: 'Complaint', lost_item: 'Lost item', other: 'Other' };
-  const DEFAULT_CLIENT_MSGS = { confirmText: true, confirmEmail: true, officeNew: true, remind24: true, approach: true, review: true, reviewDelayMin: 0, reviewUrl: '', reviewTripadvisor: '', reviewYelp: '' };
+  const DEFAULT_CLIENT_MSGS = { confirmText: true, confirmEmail: true, officeNew: true, remind24: true, approach: true, review: true, reviewPrivate: true, reviewDelayMin: 0, reviewUrl: '', reviewTripadvisor: '', reviewYelp: '' };
   // Corporate accounts: payment terms in days (0 = due on receipt).
   const ACCOUNT_TERMS = [0, 15, 30, 45];
   // Smart dispatch: auto-assign, accept timer, reminders, late-start alert.
@@ -2793,7 +2793,9 @@
       const t = reviewTrip(a);
       const v = tripView(t);
       return { company: pubCompany(findCompany(t.companyId)), ref: t.ref, pickupAt: t.pickupAt, pickup: t.pickup, dropoff: t.dropoff, status: t.status,
-        passengerName: (t.passengerName || '').split(' ')[0], driver: v.driver ? { name: v.driver.name.split(' ')[0] } : null, rating: t.rating ? clone(t.rating) : null, sites: reviewSites(findCompany(t.companyId)).map(([name, url]) => ({ name, url })) };
+        passengerName: (t.passengerName || '').split(' ')[0], driver: v.driver ? { name: v.driver.name.split(' ')[0] } : null, rating: t.rating ? clone(t.rating) : null, sites: reviewSites(findCompany(t.companyId)).map(([name, url]) => ({ name, url })),
+        // The company's own private star form. Off: only the review-site buttons show (needs at least one site).
+        private: cmsg(findCompany(t.companyId)).reviewPrivate !== false || !reviewSites(findCompany(t.companyId)).length };
     });
     def('public.rate', 'public', true, (ctx, a) => {
       const t = reviewTrip(a);
@@ -4447,7 +4449,7 @@
     def('dispatch.saveClientMsgs', ['admin'], true, (ctx, a) => {
       const r = a.settings || {}, cur = cmsg(ctx.company);
       const b = (k) => (k in r ? !!r[k] : cur[k]);
-      ctx.company.clientMsgs = { confirmText: b('confirmText'), confirmEmail: b('confirmEmail'), officeNew: b('officeNew'), remind24: b('remind24'), approach: b('approach'), review: b('review'), reviewDelayMin: Math.min(1440, Math.max(0, Math.round(num(r.reviewDelayMin, cur.reviewDelayMin)))) };
+      ctx.company.clientMsgs = { confirmText: b('confirmText'), confirmEmail: b('confirmEmail'), officeNew: b('officeNew'), remind24: b('remind24'), approach: b('approach'), review: b('review'), reviewPrivate: b('reviewPrivate'), reviewDelayMin: Math.min(1440, Math.max(0, Math.round(num(r.reviewDelayMin, cur.reviewDelayMin)))) };
       // Optional outside review page (Google, Yelp). Empty: our own review page.
       for (const [k, label] of [['reviewUrl', 'Google review link'], ['reviewTripadvisor', 'Tripadvisor review link'], ['reviewYelp', 'Yelp review link']]) {
         const ru = k in r ? str(r[k], 300) : cur[k] || '';

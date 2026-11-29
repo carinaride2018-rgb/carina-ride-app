@@ -1124,8 +1124,8 @@
     v.innerHTML = `<div class="stack">
       <div><h1 style="font-size:24px">How was your ride?</h1><p class="muted small">${esc(d.company.name)} · ${esc(d.ref)} · ${esc(fmtDT(d.pickupAt))}</p></div>
       <div class="panel small"><dl class="kv"><dt>From</dt><dd>${esc(d.pickup)}</dd>${d.dropoff ? `<dt>To</dt><dd>${esc(d.dropoff)}</dd>` : ''}${d.driver ? `<dt>Chauffeur</dt><dd>${esc(d.driver.name)}</dd>` : ''}</dl></div>
-      ${d.sites && d.sites.length ? `<div class="panel stack" style="text-align:center;gap:10px"><b>Leave a public review</b><span class="small muted">Choose one. It takes about a minute and helps ${esc(d.company.name)} a lot.</span><div class="stack" style="gap:8px">${d.sites.map((x) => `<a class="btn primary big" href="${esc(x.url)}" target="_blank" rel="noopener">Review on ${esc(x.name)}</a>`).join('')}</div></div><p class="small muted" style="text-align:center;margin:0">Or tell us privately:</p>` : ''}
-      <div id="rv">${d.rating ? thanks(d.rating.stars) : `<form class="panel stack" id="rv-form" novalidate>
+      ${d.sites && d.sites.length ? `<div class="panel stack" style="text-align:center;gap:10px"><b>Leave a public review</b><span class="small muted">Choose one. It takes about a minute and helps ${esc(d.company.name)} a lot.</span><div class="stack" style="gap:8px">${d.sites.map((x) => `<a class="btn primary big" href="${esc(x.url)}" target="_blank" rel="noopener">Review on ${esc(x.name)}</a>`).join('')}</div></div>${d.private === false ? '' : '<p class="small muted" style="text-align:center;margin:0">Or tell us privately:</p>'}` : ''}
+      <div id="rv">${d.private === false ? '' : d.rating ? thanks(d.rating.stars) : `<form class="panel stack" id="rv-form" novalidate>
         <span class="label">Tap the stars</span>
         <div class="stars rate big" id="rv-stars">${[1, 2, 3, 4, 5].map((n) => `<button type="button" data-n="${n}" aria-label="${n} star${n > 1 ? 's' : ''}">★</button>`).join('')}</div>
         <label class="field"><span>Anything to tell us? (optional)</span><textarea name="comment" maxlength="400" placeholder="${d.driver ? `What did ${esc(d.driver.name)} do well?` : 'Your comments'}"></textarea></label>
@@ -6528,6 +6528,7 @@
               ${sw('remind24', 'Reminder by text and email 24 hours before pickup')}
               ${sw('approach', 'Text when the car is about 10 minutes away')}
               ${sw('review', 'Review request by text and email after the trip')}
+              ${sw('reviewPrivate', 'Review page: also ask for a private star rating (off = only your review site buttons)')}
               ${sw('officeNew', 'Email the office about each new online booking')}
             </div>
             <label class="field" style="max-width:420px"><span>Send the review request this many minutes after the trip ends (0 = right away)</span><input class="input" type="number" name="reviewDelayMin" min="0" max="1440" value="${cm.reviewDelayMin}" ${ro}></label>
