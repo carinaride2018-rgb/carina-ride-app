@@ -164,6 +164,10 @@
   const toLocalInput = (d) => { if (TZ) { const p = tzParts(d); return `${p.year}-${p.month}-${p.day}T${String(+p.hour % 24).padStart(2, '0')}:${p.minute}`; } const z = new Date(d.getTime() - d.getTimezoneOffset() * 60000); return z.toISOString().slice(0, 16); };
   const defaultPickup = () => { const d = new Date(Date.now() + 3 * 3600e3); d.setMinutes(Math.ceil(d.getMinutes() / 15) * 15, 0, 0); return toLocalInput(d); };
   const mapsLink = (addr) => 'https://www.google.com/maps/dir/?api=1&destination=' + encodeURIComponent(addr);
+  // For the driver, ahead of time: one address on the map, and the whole ride
+  // from pickup to drop-off with its stops (Dawit 2026-11-28).
+  const mapsShow = (addr) => 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(addr);
+  const mapsRoute = (t) => 'https://www.google.com/maps/dir/?api=1&origin=' + encodeURIComponent(t.pickup) + '&destination=' + encodeURIComponent(t.dropoff) + ((t.stopList || []).length ? '&waypoints=' + encodeURIComponent(t.stopList.join('|')) : '') + '&travelmode=driving';
   const store = {
     get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
     set(k, v) { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch (e) { /* storage blocked */ } },
@@ -3531,7 +3535,7 @@
     const m = openModal({ title: `${t.ref} · ${fmtDT(t.pickupAt)}`, body: `<div class="stack" style="gap:12px">
       <div class="spread"><b style="font-size:18px">${esc(fmtTime(t.pickupAt))} <span class="muted" style="font-weight:500;font-size:14px">${esc(fmtDate(t.pickupAt))}</span></b>${pill(t)}</div>
       ${t.pickupAt !== t.scheduledPickupAt ? `<div class="note small">Pickup moved from ${esc(fmtTime(t.scheduledPickupAt))} to match the flight.</div>` : ''}
-      ${routeHtml(t)}${driverFlight(t)}
+      ${routeHtml(t, true)}${driverFlight(t)}
       <dl class="kv"><dt>Passenger</dt><dd>${esc(t.passengerName || '')} · ${t.passengers} pax</dd>
         ${t.passengerPhone ? `<dt>Phone</dt><dd class="mono"><a href="tel:${esc(t.passengerPhone)}">${esc(t.passengerPhone)}</a></dd>` : ''}
         <dt>Vehicle</dt><dd>${esc(t.vehicle ? `${t.vehicle.name}${t.vehicle.plate ? ' · ' + t.vehicle.plate : ''}` : t.vehicleType)}</dd>
@@ -3540,7 +3544,9 @@
         ${t.notes ? `<dt>Notes</dt><dd>${esc(t.notes)}</dd>` : ''}
         ${t.status === 'completed' ? '' : `<dt>Fare</dt><dd>${fare}</dd>`}</dl>
       ${t.special && t.special.items.length ? `<div class="spbox ${t.special.pending ? 'need' : ''}"><b>Special requests${t.special.changed ? ' (changed by the office)' : ''}</b><ul>${t.special.items.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>${t.special.pending ? '<button class="btn primary" type="button" id="dt-ack">Confirm special requests</button>' : t.special.ackAt ? `<span class="small spok">✓ You confirmed these ${esc(fmtDT(t.special.ackAt))}.</span>` : ''}</div>` : ''}
-      <div class="grid2"><a class="btn" href="${esc(mapsLink(t.pickup))}" target="_blank" rel="noopener">Map to pickup</a>${t.dropoff ? `<a class="btn" href="${esc(mapsLink(t.dropoff))}" target="_blank" rel="noopener">Map to drop-off</a>` : ''}</div>
+      ${t.dropoff ? `<a class="btn primary" href="${esc(mapsRoute(t))}" target="_blank" rel="noopener">See the whole route: pickup to drop-off</a>` : ''}
+      <div class="grid2"><a class="btn" href="${esc(mapsLink(t.pickup))}" target="_blank" rel="noopener">Drive to pickup from here</a>${t.dropoff ? `<a class="btn" href="${esc(mapsLink(t.dropoff))}" target="_blank" rel="noopener">Drive to drop-off from here</a>` : ''}</div>
+      <p class="small muted" style="margin:0">Tap an address above to see it on the map.</p>
       ${t.chatOpen && (t.canCall || t.passengerPhone) ? '<div class="grid2"><button class="btn" type="button" id="dtm-call">Call passenger</button><button class="btn" type="button" id="dtm-chat">Message passenger</button></div>' : ''}
       ${['accepted', 'assigned'].includes(t.status) ? '<button class="btn" type="button" id="dtm-sign">Show name sign</button>' : ''}
     </div>` });
@@ -3620,14 +3626,14 @@
           <div class="row drv-tabs">${[['current', 'Current job'], ['upcoming', `Upcoming trips${upcoming.length ? ` (${upcoming.length})` : ''}`], ['completed', `Completed trips${past.length ? ` (${past.length})` : ''}`]].map(([k, l]) => `<button class="btn ${drvTab === k ? 'primary' : ''}" type="button" data-act="tab" data-tab="${k}">${l}</button>`).join('')}</div>
           ${waiting.length ? `<div class="stack"><span class="label">Needs your answer</span>${waiting.map((t) => `
             <div class="trip"><div class="spread"><b>${esc(fmtDT(t.pickupAt))}</b><span class="mono small faint">${esc(t.ref)}</span></div>
-              ${routeHtml(t)}${flightLine(t)}<p class="small muted">${esc(t.serviceLabel)} · ${esc(t.vehicle ? t.vehicle.name : t.vehicleType)} · ${t.passengers} pax${extrasList(t).length ? ' · ' + esc(extrasList(t).join(' · ')) : ''}</p>
+              ${routeHtml(t, true)}${flightLine(t)}<p class="small muted">${esc(t.serviceLabel)} · ${esc(t.vehicle ? t.vehicle.name : t.vehicleType)} · ${t.passengers} pax${extrasList(t).length ? ' · ' + esc(extrasList(t).join(' · ')) : ''}</p>
               ${specialBox(t, 'tick')}
               ${t.offer ? `<p class="small offertag">Accept within ${minsLeft(t.offer.expiresAt)} min or it goes to another driver.</p>` : ''}
               <div class="grid2"><button class="btn primary" type="button" data-act="accept" data-id="${t.id}">Accept</button><button class="btn" type="button" data-act="decline" data-id="${t.id}">Decline</button></div></div>`).join('')}</div>` : ''}
           ${live && !full ? `<div class="stack" ${H('current')}><span class="label">Next trip</span>
             <div class="trip">
               <div class="spread"><b style="font-size:18px">${esc(fmtTime(live.pickupAt))} <span class="muted" style="font-weight:500;font-size:14px">${esc(fmtDate(live.pickupAt))}</span></b>${pill(live)}</div>
-              ${routeHtml(live)}${flightLine(live)}${specialBox(live, 'card')}
+              ${routeHtml(live, true)}${flightLine(live)}${specialBox(live, 'card')}
               <p class="small muted" style="margin:4px 0 8px">Full details open by themselves ${DRV_OPEN_MIN} minutes before pickup.</p>
               <button class="btn primary" type="button" data-act="openfull" data-id="${live.id}">Open trip details</button>
             </div></div>` : ''}
@@ -3635,7 +3641,7 @@
             <div class="trip drv-current">
               <div class="spread"><b style="font-size:18px">${esc(fmtTime(live.pickupAt))} <span class="muted" style="font-weight:500;font-size:14px">${esc(fmtDate(live.pickupAt))}</span></b>${pill(live)}</div>
               ${live.pickupAt !== live.scheduledPickupAt ? `<div class="note small">Pickup moved from ${esc(fmtTime(live.scheduledPickupAt))} to match the flight.</div>` : ''}
-              ${routeHtml(live)}${flightLine(live)}
+              ${routeHtml(live, true)}${flightLine(live)}
               ${live.status === 'en_route' ? `<p class="note small gpsnote" id="drv-gps">${esc(GPS_TEXT[gps.tripId === live.id && gps.state !== 'idle' ? gps.state : 'asking'])}</p>` : ''}
               <dl class="kv"><dt>Passenger</dt><dd>${esc(live.passengerName)} · ${live.passengers} pax</dd>
                 ${live.passengerPhone ? `<dt>Phone</dt><dd class="mono"><a href="tel:${esc(live.passengerPhone)}">${esc(live.passengerPhone)}</a> · <a href="sms:${esc(live.passengerPhone)}">Text</a></dd>` : ''}
@@ -3661,7 +3667,7 @@
           ${vehicles.length ? `<label class="field" ${H('current')}><span>My vehicle</span><select id="drv-veh"><option value="">No usual vehicle</option>${vehicles.map((x) => `<option value="${esc(x.id)}" ${me.vehicleId === x.id ? 'selected' : ''}>${esc(x.name)}${x.plate ? ' · ' + esc(x.plate) : ''} (${esc(x.type)})</option>`).join('')}</select><span class="hint">The car you usually drive. New trips use it when the type fits.</span></label>` : ''}
           <div class="row" ${H('current')}><button class="btn" type="button" data-act="calendar">My calendar</button>${me.photo ? `<button class="btn" type="button" data-act="photo">My photo</button>` : ''}</div>
           ${upcoming.length ? '' : `<div class="panel muted" ${H('upcoming')}>No upcoming trips.</div>`}
-          ${upcoming.length ? `<div class="stack" ${H('upcoming')}><span class="label">Coming up</span>${upcoming.map((t) => `<div class="trip click" role="button" tabindex="0" data-open="${t.id}" title="Tap for details"><div class="spread"><b>${esc(fmtDT(t.pickupAt))}</b><span class="mono small faint">${esc(t.ref)} ›</span></div>${routeHtml(t)}${flightLine(t)}<p class="small muted" style="margin:4px 0 0">${esc(t.passengerName || '')} · ${t.passengers} pax · ${esc(t.vehicle ? t.vehicle.name : t.vehicleType)} · <span class="linkbtn">Details</span></p>${t.special && t.special.pending ? '<p class="small sptag">Special requests to confirm. Tap to open.</p>' : ''}</div>`).join('')}</div>` : ''}
+          ${upcoming.length ? `<div class="stack" ${H('upcoming')}><span class="label">Coming up</span>${upcoming.map((t) => `<div class="trip click" role="button" tabindex="0" data-open="${t.id}" title="Tap for details"><div class="spread"><b>${esc(fmtDT(t.pickupAt))}</b><span class="mono small faint">${esc(t.ref)} ›</span></div>${routeHtml(t, true)}${flightLine(t)}<p class="small muted" style="margin:4px 0 0">${esc(t.passengerName || '')} · ${t.passengers} pax · ${esc(t.vehicle ? t.vehicle.name : t.vehicleType)} · <span class="linkbtn">Details</span></p>${t.special && t.special.pending ? '<p class="small sptag">Special requests to confirm. Tap to open.</p>' : ''}</div>`).join('')}</div>` : ''}
           <div class="stack" ${H('completed')}><span class="label">This week</span>
             <div class="tiles three">
               <div class="tile"><span class="label">Pay so far</span><b>${money(week.total)}</b><span class="small faint">${week.trips} trips · ${money(week.tips)} tips</span></div>
@@ -3679,7 +3685,7 @@
       const dv = $('#drv-veh', v); if (dv) dv.onchange = async (e) => { try { await api('driver.setVehicle', { vehicleId: e.target.value }); toast('Vehicle saved.'); last = ''; refresh(); } catch (err) { toast(err.message, true); last = ''; refresh(); } };
       $('#drv-avail', v).onchange = async (e) => { try { await api('driver.availability', { available: e.target.checked }); last = ''; refresh(); } catch (err) { toast(err.message, true); } };
       wirePhoto(v, 'drv-photo', savePhoto);
-      $$('[data-open]', v).forEach((el) => { const go = () => driverTripModal(trips.find((x) => x.id === el.dataset.open)); el.onclick = go; el.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } }; });
+      $$('[data-open]', v).forEach((el) => { const go = () => driverTripModal(trips.find((x) => x.id === el.dataset.open)); el.onclick = (e) => { if (e.target.closest('a')) return; go(); }; el.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } }; });
       waitTimer($('.waittimer', v));
       $$('[data-act]', v).forEach((b) => { b.onclick = () => b.dataset.act === 'openfull' ? (opened.add(b.dataset.id), last = '', refresh(true))
         : b.dataset.act === 'tab' ? (drvTab = b.dataset.tab, last = '', refresh(true))
@@ -3709,9 +3715,11 @@
     v.innerHTML = '<p class="faint">Loading…</p>';
     refresh();
   }
-  function routeHtml(t) {
-    const stops = (t.stopList || []).map((x, i) => `<span class="bar"></span><span></span><i class="mid"></i><div class="small">Stop: ${esc(x)}${t.stopWaits && t.stopWaits[i] != null ? ` <span class="muted">· wait ${t.stopWaits[i]} min</span>` : ''}</div>`).join('');
-    return `<div class="route"><i></i><div>${esc(t.pickup)}</div>${stops}${t.dropoff ? `<span class="bar"></span><span></span><i class="end"></i><div>${esc(t.dropoff)}</div>` : ''}</div>`;
+  function routeHtml(t, nav) {
+    // nav: the driver's screens. Each address opens in the maps app with one tap.
+    const A = (x) => nav ? `<a class="addr" href="${esc(mapsShow(x))}" target="_blank" rel="noopener" title="Open in Maps">${esc(x)}<span class="addr-go">Map</span></a>` : esc(x);
+    const stops = (t.stopList || []).map((x, i) => `<span class="bar"></span><span></span><i class="mid"></i><div class="small">Stop: ${A(x)}${t.stopWaits && t.stopWaits[i] != null ? ` <span class="muted">· wait ${t.stopWaits[i]} min</span>` : ''}</div>`).join('');
+    return `<div class="route"><i></i><div>${A(t.pickup)}</div>${stops}${t.dropoff ? `<span class="bar"></span><span></span><i class="end"></i><div>${A(t.dropoff)}</div>` : ''}</div>`;
   }
   // Suitcases, extras and ride preferences in one line, for every screen.
   function extrasList(t) {
