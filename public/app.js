@@ -2152,7 +2152,7 @@
               <label class="field"><span id="bk-land-droplabel">Where to</span><input id="bk-land-drop" name="landDrop" autocomplete="off" placeholder="Hotel or street address" value="${esc(state.landDrop || '')}"></label>
             </div><div id="bk-land-price" class="landprice"></div></fieldset>
           <div class="field"><span>Vehicle</span>
-            <div class="vehicles">${vt.map((v) => `<button type="button" class="vcard" data-vehicle="${esc(v.type)}" aria-pressed="${state.vehicleType === v.type}">${carPic(v.type, v.photo)}<b>${esc(v.type)}</b><span>${v.capacity} passengers${v.bags != null ? ` · ${v.bags} checked bag${v.bags === 1 ? '' : 's'}${v.carry ? ` · ${v.carry} carry-on${v.carry === 1 ? '' : 's'}` : ''}` : ''}</span>${v.models ? `<span class="vmodel">${esc(v.models)}</span>` : ''}<span class="vprice" data-vprice="${esc(v.type)}"></span></button>`).join('') || '<p class="faint small">No vehicles yet. Add vehicles in the dispatch office first.</p>'}</div>
+            <div class="vehicles">${vt.map((v) => `<button type="button" class="vcard" data-vehicle="${esc(v.type)}" aria-pressed="${state.vehicleType === v.type}">${carPic(v.type, v.photo)}<b>${esc(v.type)} <em class="vbadge" data-vbadge="${esc(v.type)}" hidden>Suggested</em></b><span class="vnote" data-vnote="${esc(v.type)}" hidden></span><span>${v.capacity} passengers${v.bags != null ? ` · ${v.bags} checked bag${v.bags === 1 ? '' : 's'}${v.carry ? ` · ${v.carry} carry-on${v.carry === 1 ? '' : 's'}` : ''}` : ''}</span>${v.models ? `<span class="vmodel">${esc(v.models)}</span>` : ''}<span class="vprice" data-vprice="${esc(v.type)}"></span></button>`).join('') || '<p class="faint small">No vehicles yet. Add vehicles in the dispatch office first.</p>'}</div>
           </div>
           <div class="grid3 paxrow">
             <label class="field"><span>Passengers</span><select id="bk-pax" name="passengers">${numOpts(Math.max(Number(state.passengers) || 1, ...vt.map((x) => x.capacity || 1), 1, opts.mode === 'dispatch' ? 60 : 1), 1, state.passengers)}</select></label>
@@ -2259,6 +2259,8 @@
       };
     });
     let movedFrom = '';
+    // The office chose a vehicle by hand: keep it, only show which one we would suggest.
+    let pickedByHand = !!(opts.initial && opts.initial.vehicleType) || !!(opts.init && opts.init.vehicleType);
     const sync = () => {
       Object.assign(state, formData(form));
       $$('[data-show]', form).forEach((el) => { el.hidden = el.dataset.show !== state.service; });
@@ -2298,8 +2300,20 @@
       $('#bk-landf', form).hidden = !state.landOn;
       $('#bk-rflightf', form).hidden = !C.isAirport(state.dropoff) || (twoStep && !(state.retOn && state.service !== 'hourly'));
       const rh = $('#bk-ret-hint', form); rh.hidden = !state.retOn; rh.textContent = state.dropoff ? `Picks up at ${state.dropoff.split(',')[0]} and goes back to ${(state.pickup || 'the pickup').split(',')[0]}${stopList.filter(Boolean).length ? ', with the same stops in reverse' : ''}.` : '';
+      // Which vehicle suits the trip: the smallest one that takes the passengers and the bags
+      // (Dawit 2026-12-02). It is marked "Suggested" on its card for the customer and the office.
+      const roomFor = (x) => Number(state.passengers || 1) <= (x.capacity || 0) && (x.bags == null || C.bagFits(x.type, x.bags, x.carry, state.bags, state.carryOns));
+      const bySize = vt.slice().sort((a, b) => (a.capacity || 0) - (b.capacity || 0) || (a.bags || 0) - (b.bags || 0));
+      const best = bySize.find(roomFor) || null;
+      const need = `${Number(state.passengers || 1)} passenger${Number(state.passengers || 1) === 1 ? '' : 's'}${Number(state.bags) || Number(state.carryOns) ? ` and ${(Number(state.bags) || 0) + (Number(state.carryOns) || 0)} bag${(Number(state.bags) || 0) + (Number(state.carryOns) || 0) === 1 ? '' : 's'}` : ''}`;
+      // The office: follow the suggestion until someone picks a vehicle by hand.
+      if (opts.mode === 'dispatch' && !pickedByHand && best && state.vehicleType !== best.type) {
+        state.vehicleType = best.type; $$('[data-vehicle]', form).forEach((x) => x.setAttribute('aria-pressed', x.dataset.vehicle === best.type));
+      }
+      $$('[data-vbadge]', form).forEach((el) => { el.hidden = !best || el.dataset.vbadge !== best.type; if (!el.hidden) el.title = `The smallest vehicle that takes ${need}`; });
+      $$('[data-vnote]', form).forEach((el) => { const x = vt.find((y) => y.type === el.dataset.vnote); const small = x && !roomFor(x); el.hidden = !small; el.textContent = small ? `Too small for ${need}` : ''; el.closest('.vcard').classList.toggle('vsmall', !!small); });
       // Too many passengers or bags for the chosen vehicle: move up to the smallest one that fits.
-      const fitsV = (x) => opts.mode === 'dispatch' || Number(state.passengers || 1) <= (x.capacity || 0) && (x.bags == null || C.bagFits(x.type, x.bags, x.carry, state.bags, state.carryOns));
+      const fitsV = (x) => opts.mode === 'dispatch' || roomFor(x);
       let vt0 = vt.find((x) => x.type === state.vehicleType);
       if (vt0 && !fitsV(vt0)) {
         const up = vt.find(fitsV);
@@ -2307,7 +2321,7 @@
       }
       if (movedFrom) { const was = vt.find((x) => x.type === movedFrom); if (!was || fitsV(was)) movedFrom = ''; }
       const bh = $('#bk-bags-hint', form);
-      if (bh) bh.textContent = !vt0 || vt0.bags == null ? '' : movedFrom && movedFrom !== vt0.type ? `We moved you from ${movedFrom} to ${vt0.type}: your passengers and bags need the bigger vehicle.` : !fitsV(vt0) ? 'That is more than one vehicle takes. Book a second vehicle or call us.' : `${/^(SUV|[AEIOU])/.test(vt0.type) ? 'An' : 'A'} ${vt0.type} takes up to ${vt0.bags} checked bag${vt0.bags === 1 ? '' : 's'}${vt0.type === 'Sedan' ? `, or ${Math.max(0, vt0.bags - 1)} checked and ${vt0.carry} carry-ons` : ` and ${vt0.carry} carry-ons`}.`;
+      if (bh) bh.textContent = !vt0 || vt0.bags == null ? '' : opts.mode === 'dispatch' && !roomFor(vt0) ? (best ? `${/^(SUV|[AEIOU])/.test(vt0.type) ? 'An' : 'A'} ${vt0.type} is too small for ${need}. Suggested: ${best.type}. You can still keep the ${vt0.type}.` : `No single vehicle takes ${need}. Book a second vehicle.`) : opts.mode === 'dispatch' && best && best.type === vt0.type && !pickedByHand ? `Suggested for ${need}: ${best.type}.` : movedFrom && movedFrom !== vt0.type ? `We moved you from ${movedFrom} to ${vt0.type}: your passengers and bags need the bigger vehicle.` : !fitsV(vt0) ? 'That is more than one vehicle takes. Book a second vehicle or call us.' : `${/^(SUV|[AEIOU])/.test(vt0.type) ? 'An' : 'A'} ${vt0.type} takes up to ${vt0.bags} checked bag${vt0.bags === 1 ? '' : 's'}${vt0.type === 'Sedan' ? `, or ${Math.max(0, vt0.bags - 1)} checked and ${vt0.carry} carry-ons` : ` and ${vt0.carry} carry-ons`}.`;
       drawPolicy(); drawCard();
     };
     // Later dates the ride repeats on (the server makes the same list).
@@ -2405,7 +2419,7 @@
       $$('[data-trip]', form).forEach((x) => x.setAttribute('aria-pressed', x === b));
       sync(); requote(); if (on && !$('#bk-rtime', form).value) $('#bk-rdate', form).focus();
     }; });
-    $$('[data-vehicle]', form).forEach((b) => { b.onclick = () => { movedFrom = ''; state.vehicleType = b.dataset.vehicle; $$('[data-vehicle]', form).forEach((x) => x.setAttribute('aria-pressed', x === b)); requote(); }; });
+    $$('[data-vehicle]', form).forEach((b) => { b.onclick = () => { movedFrom = ''; pickedByHand = true; state.vehicleType = b.dataset.vehicle; $$('[data-vehicle]', form).forEach((x) => x.setAttribute('aria-pressed', x === b)); sync(); requote(); }; });
     let qt = null, qn = 0;
     const booking = () => {
       const { date, time, retOn, retDate, retTime, retFlight, prefTemp, prefMusic, prefQuiet, stops, landOn, landDest, landDrop, repOn, repUntil, ...rest } = state;
@@ -4397,7 +4411,7 @@
     async function bookingInfo() {
       const [s, vehicles, accounts] = await Promise.all([api('dispatch.settings'), api('dispatch.vehicles'), api('dispatch.accounts')]);
       const caps = {}; vehicles.filter((x) => x.status === 'active').forEach((x) => { caps[x.type] = Math.max(caps[x.type] || 0, x.capacity); });
-      return { rates: s.rates, addons: s.addons, vehicleTypes: C.typesBySize(vehicles).filter((t) => caps[t]).map((t) => ({ type: t, capacity: caps[t], photo: ((s.carTypes || []).find((x) => x.type === t) || {}).photo || '' })), accounts: accounts.filter((a) => a.active) };
+      return { rates: s.rates, addons: s.addons, vehicleTypes: C.typesBySize(vehicles).filter((t) => caps[t]).map((t) => { const ct = (s.carTypes || []).find((x) => x.type === t) || {}; return { type: t, capacity: caps[t], bags: ct.bags, carry: ct.carry, photo: ct.photo || '' }; }), accounts: accounts.filter((a) => a.active) };
     }
     async function newBookingModal(done, cust) {
       let info;
