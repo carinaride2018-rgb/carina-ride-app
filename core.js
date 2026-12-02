@@ -877,6 +877,16 @@
         { id: 'loc_pledge', name: 'Climate Pledge Arena', words: 'climate pledge, 334 1st ave n, 334 first ave n, key arena, keyarena', pct: 40, active: true }] : [];
       d.accounts = d.accounts || [];
       d.leads = d.leads || [];
+      d.prospects = d.prospects || [];
+      // Earlier home-page requests become prospects in the Sales CRM, once.
+      if (!d.prospectsFromLeads) {
+        d.prospectsFromLeads = true;
+        for (const l of d.leads) {
+          if (d.prospects.some((p) => p.email && p.email === l.email)) continue;
+          d.prospects.push({ id: `pr_l${l.id}`, createdAt: l.at, company: l.company || l.name, contact: l.name, email: l.email, phone: l.phone || '', city: l.city || '', fleet: l.fleet || '', website: '', source: 'Home page form',
+            stage: l.status === 'signed' ? 'signed' : l.status === 'contacted' ? 'contacted' : 'new', followUpOn: '', followUpNote: '', companyId: null, activity: l.note ? [{ id: `pa_l${l.id}`, at: l.at, by: 'Website', kind: 'note', text: l.note }] : [] });
+        }
+      }
       d.pwTokens = d.pwTokens || [];
       d.clientInvoices = d.clientInvoices || [];
       d.quotes = d.quotes || [];
@@ -2075,6 +2085,30 @@
     }
 
     // ---- Alerts --------------------------------------------------------------
+    // Customer tags: "VIP, wedding" -> ['VIP', 'Wedding']. Up to 10, no repeats.
+    function cleanTags(v) {
+      const list = Array.isArray(v) ? v : String(v == null ? '' : v).split(',');
+      const out = [], seen = new Set();
+      for (const x of list) {
+        let t = str(x, 24).replace(/\s+/g, ' ');
+        if (!t) continue;
+        t = t.length <= 3 ? t.toUpperCase() : t[0].toUpperCase() + t.slice(1);
+        if (seen.has(t.toLowerCase())) continue;
+        seen.add(t.toLowerCase()); out.push(t);
+        if (out.length >= 10) break;
+      }
+      return out;
+    }
+    // Customers who rode before but have no ride in the last 90 days and none booked.
+    function lapsedIds(c) {
+      const cut = now().getTime() - 90 * 86400e3, last = {};
+      for (const t of db.trips) {
+        if (t.companyId !== c.id || !t.customerId || t.status === 'cancelled') continue;
+        const ms = new Date(t.pickupAt).getTime();
+        if (!(t.customerId in last) || ms > last[t.customerId]) last[t.customerId] = ms;
+      }
+      return new Set(Object.keys(last).filter((k) => last[k] < cut));
+    }
     function companyAlerts(company) {
       const n = now();
       const out = [];
@@ -2129,6 +2163,9 @@
           out.push({ level: 'bad', area: 'dispatch', text: `${t.ref}: ${d.name} hasn't set off yet. Pickup ${nowMs >= pickMs ? 'was' : 'is'} at ${at}.`, tripId: t.id });
         }
       }
+      const today = localParts(n.toISOString(), company.timezone).date;
+      const due = db.users.filter((u) => u.companyId === company.id && u.role === 'customer' && u.followUpOn && u.followUpOn <= today);
+      if (due.length) out.push({ level: 'warn', area: 'customers', text: due.length === 1 ? `Follow up with ${due[0].name} today${due[0].followUpNote ? ': ' + due[0].followUpNote : ''}.` : `${due.length} customers to follow up with today. Open Customers.` });
       const unread = unreadTexts(company);
       if (unread) out.push({ level: 'warn', area: 'inbox', text: `${unread} unread text${unread === 1 ? '' : 's'} from passengers or drivers. Open Inbox to answer.` });
       for (const inv of db.clientInvoices) {
@@ -2492,11 +2529,15 @@
       const cut = now().getTime() - 365 * 86400e3;
       const recent = new Set(db.trips.filter((t) => t.companyId === c.id && t.customerId && t.status !== 'cancelled' && new Date(t.pickupAt).getTime() >= cut).map((t) => t.customerId));
       const seen = new Set();
+      const lapsed = filter === 'lapsed' ? lapsedIds(c) : null;
+      const tag = /^tag:/.test(filter || '') ? String(filter).slice(4).toLowerCase() : '';
       return db.users.filter((u) => {
         if (u.companyId !== c.id || u.role !== 'customer' || u.agent || u.active === false || u.noMarketing) return false;
         const e = String(u.email || '').toLowerCase();
         if (!emailOk(e) || /\.demo$|@example\./.test(e) && !db.sample || seen.has(e)) return false;
         if (filter === '12m' && !recent.has(u.id)) return false;
+        if (filter === 'lapsed' && !lapsed.has(u.id)) return false;
+        if (tag && !(u.tags || []).some((x) => x.toLowerCase() === tag)) return false;
         seen.add(e); return true;
       });
     }
@@ -3462,7 +3503,8 @@
       const c = ctx.company, mine = db.campaigns.filter((x) => x.companyId === c.id);
       return {
         address: mkAddress(c),
-        audience: { all: mkAudience(c, 'all').length, recent: mkAudience(c, '12m').length, unsubscribed: db.users.filter((u) => u.companyId === c.id && u.role === 'customer' && u.noMarketing).length },
+        tags: [...new Set(db.users.filter((u) => u.companyId === c.id && u.role === 'customer').flatMap((u) => u.tags || []))].sort().map((t) => ({ tag: t, count: mkAudience(c, 'tag:' + t).length })),
+        audience: { all: mkAudience(c, 'all').length, recent: mkAudience(c, '12m').length, lapsed: mkAudience(c, 'lapsed').length, unsubscribed: db.users.filter((u) => u.companyId === c.id && u.role === 'customer' && u.noMarketing).length },
         seasons: SEASONS.map((sn) => { const last = mine.filter((x) => x.seasonKey === sn.key && x.status !== 'draft').sort((a, b) => String(b.sentAt || b.createdAt).localeCompare(String(a.sentAt || a.createdAt)))[0]; return { key: sn.key, name: sn.name, subject: sn.subject, body: sn.body, ...seasonNext(sn), lastSent: last ? (last.sentAt || last.createdAt) : null }; }).sort((a, b) => a.sendOn.localeCompare(b.sendOn)),
         campaigns: mine.slice().sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt))).map(campView),
       };
@@ -3477,7 +3519,7 @@
       const subject = str(a.subject, 120).replace(/\s+/g, ' '), body = String(a.body == null ? '' : a.body).replace(/\r/g, '').trim().slice(0, 4000);
       if (subject.length < 4) fail('Enter the email subject.');
       if (body.length < 20) fail('Write the email text.');
-      const audience = a.audience === '12m' ? '12m' : 'all';
+      const audience = ['12m', 'lapsed'].includes(a.audience) ? a.audience : /^tag:.{1,24}$/.test(a.audience || '') ? str(a.audience, 28) : 'all';
       let x = a.id ? db.campaigns.find((k) => k.id === a.id && k.companyId === ctx.company.id) : null;
       if (a.id && !x) fail('Campaign not found.', 404);
       if (x && x.status !== 'draft') fail('This campaign was already sent. Start a new one.');
@@ -6601,12 +6643,51 @@
       return invPayPage(inv);
     });
 
-    def('dispatch.customers', STAFF, false, (ctx) => db.users.filter((u) => u.companyId === ctx.company.id && u.role === 'customer').map((u) => {
+    def('dispatch.customers', STAFF, false, (ctx) => { const lapsedSet = lapsedIds(ctx.company); return db.users.filter((u) => u.companyId === ctx.company.id && u.role === 'customer').map((u) => {
       const trips = db.trips.filter((t) => t.customerId === u.id);
       const done = trips.filter((t) => t.status === 'completed');
       const acc = u.accountId && db.accounts.find((x) => x.id === u.accountId);
-      return { ...pubUser(u), hasLogin: !!u.passHash, discountPct: u.discountPct || 0, accountId: u.accountId || '', account: acc ? acc.name : '', notes: u.notes || '', trips: trips.length, spend: round2(done.reduce((s, t) => s + t.price.total, 0)), lastTrip: trips.map((t) => t.pickupAt).sort().pop() || null };
-    }));
+      const lastTrip = trips.filter((t) => t.status !== 'cancelled').map((t) => t.pickupAt).sort().pop() || null;
+      return { ...pubUser(u), hasLogin: !!u.passHash, discountPct: u.discountPct || 0, accountId: u.accountId || '', account: acc ? acc.name : '', notes: u.notes || '', trips: trips.length, spend: round2(done.reduce((s, t) => s + t.price.total, 0)), lastTrip,
+        tags: u.tags || [], followUpOn: u.followUpOn || '', followUpNote: u.followUpNote || '', crmNotes: (u.crmNotes || []).length, noMarketing: !!u.noMarketing,
+        lapsed: lapsedSet.has(u.id), agent: !!u.agent };
+    }); });
+    // ---- Customer CRM (Dawit 2026-12-02) -------------------------------------
+    // Tags, a follow-up date, a notes log and one timeline of trips, notes and
+    // messages for each customer. Group emails go through Marketing.
+    def('dispatch.customerHistory', STAFF, false, (ctx, a) => {
+      const u = db.users.find((x) => x.id === a.id && x.companyId === ctx.company.id && x.role === 'customer');
+      if (!u) fail('Customer not found.', 404);
+      const trips = db.trips.filter((t) => t.customerId === u.id && t.companyId === ctx.company.id && !t.officeDeleted)
+        .sort((x, y) => y.pickupAt.localeCompare(x.pickupAt)).slice(0, 60)
+        .map((t) => ({ id: t.id, ref: t.ref, at: t.pickupAt, pickup: t.pickup, dropoff: t.service === 'hourly' ? `${t.hours} h as directed` : t.dropoff, status: t.status, total: t.price ? t.price.total : 0, vehicle: t.vehicleType }));
+      const keys = new Set([String(u.email || '').toLowerCase(), String(u.phone || '').replace(/\D/g, '').slice(-10)].filter((x) => x && x.length > 5));
+      const msgs = db.messages.filter((m) => m.companyId === ctx.company.id && (keys.has(String(m.recipient || '').toLowerCase()) || keys.has(String(m.recipient || '').replace(/\D/g, '').slice(-10))))
+        .slice(0, 40).map((m) => ({ at: m.at, channel: m.channel, kind: m.kind || '', ref: m.ref || '', subject: m.subject || '', text: String(m.body || '').split('\n').find((l) => l.trim()) || '' }));
+      return { notes: clone(u.crmNotes || []), trips, messages: msgs };
+    });
+    def('dispatch.customerNote', STAFF, true, (ctx, a) => {
+      const u = db.users.find((x) => x.id === a.id && x.companyId === ctx.company.id && x.role === 'customer');
+      if (!u) fail('Customer not found.', 404);
+      u.crmNotes = u.crmNotes || [];
+      if (a.remove) { u.crmNotes = u.crmNotes.filter((n) => n.id !== a.noteId); return clone(u.crmNotes); }
+      const text = str(a.text, 1000);
+      if (text.length < 2) fail('Write the note first.');
+      const kind = ['note', 'call', 'email', 'text', 'meeting'].includes(a.kind) ? a.kind : 'note';
+      u.crmNotes.unshift({ id: id('cn'), at: now().toISOString(), by: ctx.user.name, kind, text });
+      if (u.crmNotes.length > 200) u.crmNotes.length = 200;
+      return clone(u.crmNotes);
+    });
+    def('dispatch.followUpDone', STAFF, true, (ctx, a) => {
+      const u = db.users.find((x) => x.id === a.id && x.companyId === ctx.company.id && x.role === 'customer');
+      if (!u) fail('Customer not found.', 404);
+      if (u.followUpOn) {
+        u.crmNotes = u.crmNotes || [];
+        u.crmNotes.unshift({ id: id('cn'), at: now().toISOString(), by: ctx.user.name, kind: 'note', text: `Follow-up done${u.followUpNote ? ': ' + u.followUpNote : ''}.` });
+      }
+      delete u.followUpOn; delete u.followUpNote;
+      return { ok: true };
+    });
     // The office deletes a customer's account: their login, saved card and
     // sessions go. Their trips stay (name and all) in the company's records and
     // reports; upcoming rides stay booked.
@@ -6626,6 +6707,12 @@
       const d = num(a.discountPct, 0);
       if (!(d >= 0 && d <= 50)) fail('Account discount must be between 0 and 50%.');
       u.discountPct = round2(d); u.notes = str(a.notes, 300);
+      if ('tags' in a) u.tags = cleanTags(a.tags);
+      if ('followUpOn' in a) {
+        const f = str(a.followUpOn, 10);
+        if (f && !dateOk(f)) fail('Choose a follow-up date.');
+        if (f) { u.followUpOn = f; u.followUpNote = str(a.followUpNote, 200); } else { delete u.followUpOn; delete u.followUpNote; }
+      }
       if ('accountId' in a) { if (a.accountId) { ownAccount(ctx, a.accountId); u.accountId = a.accountId; } else delete u.accountId; }
       if (str(a.phone)) u.phone = str(a.phone, 30);
       return pubUser(u);
@@ -7232,6 +7319,7 @@
       const u = { id: id('usr'), role: 'admin', companyId: c.id, name, email, phone, active: true, createdAt: now().toISOString() };
       await setPassword(u, pw);
       db.users.push(u);
+      prospectSignedUp(c, u);
       if (instant) {
         mailUser(u, null, 'approved', `Welcome aboard, ${name.split(' ')[0]}! ${company} is on LimoRelay. It's free, with no card needed. Sign in at ${siteUrl()} with ${email}. The setup guide on your Board walks you through adding cars, prices and your first booking. Questions? Reply to this email or write to ${PLATFORM_EMAIL}.`);
         const owner = db.users.find((x) => x.role === 'owner' && x.active !== false);
@@ -7261,6 +7349,7 @@
         return { ...pubCompany(c), approved: true };
       }
       for (const u of admins) mailUser(u, null, 'declined', `Hello ${u.name.split(' ')[0]}, thank you for signing up ${c.name} for LimoRelay. We weren't able to approve this account. If you think this is a mistake, reply to this email or write to ${PLATFORM_EMAIL}.`);
+      for (const p of db.prospects || []) if (p.companyId === c.id) { p.companyId = null; p.stage = 'lost'; logProspect(p, ctx.user.name, 'stage', 'Sign-up declined.'); }
       const ids = new Set(admins.map((u) => u.id));
       db.users = db.users.filter((u) => !ids.has(u.id));
       db.pwTokens = (db.pwTokens || []).filter((r) => !ids.has(r.userId));
@@ -7280,6 +7369,9 @@
       if (db.leads.filter((l) => new Date(l.at).getTime() > now().getTime() - 3600e3).length >= 30) fail('Too many requests right now. Please try again later.', 429);
       const lead = { id: id('lead'), at: now().toISOString(), name, company, email, phone, city, fleet, note, status: 'new' };
       db.leads.unshift(lead);
+      const pr = findProspectFor(email, company);
+      if (pr) logProspect(pr, 'Website', 'note', `Asked to join from the home page.${note ? ' ' + note : ''}`);
+      else addProspect({ company, contact: name, email, phone, city, fleet, source: 'Home page form', note }, 'Website');
       const owner = db.users.find((u) => u.role === 'owner' && u.active !== false);
       if (owner && owner.email) db.messages.unshift({ id: id('msg'), companyId: null, tripId: null, ref: 'Trial', at: lead.at, recipient: owner.email, channel: 'email', kind: 'lead', metered: true, replyTo: email,
         body: `New free-trial request: ${name}, ${company}${city ? ', ' + city : ''}. Email ${email}${phone ? ', phone ' + phone : ''}${fleet ? '. Fleet: ' + fleet + ' vehicles' : ''}.${note ? ' Note: ' + note : ''}` });
@@ -7294,6 +7386,150 @@
       else fail('Unknown action.');
       return clone(db.leads);
     });
+    // ---- Sales CRM for the platform owner (Dawit 2026-12-02) ---------------------
+    // Limo companies LimoRelay is pitching: stage, city, notes log, follow-up
+    // date and emails sent from here. Goal: 2 member companies per US city.
+    const PROSPECT_STAGES = ['new', 'contacted', 'demo', 'signed', 'lost'];
+    const CITY_GOAL = 2;
+    const cityKey = (x) => str(x).split(',')[0].trim().toLowerCase().replace(/\s+/g, ' ');
+    const coCity = (c) => cleanCity((c.signup && c.signup.city) || (c.network && (c.network.cities || [])[0]) || '');
+    const prospectView = (x) => ({ ...clone(x), notes: undefined, activity: clone(x.activity || []), lastAt: (x.activity && x.activity[0] && x.activity[0].at) || x.createdAt });
+    function findProspectFor(email, company) {
+      const e = String(email || '').toLowerCase(), n = String(company || '').trim().toLowerCase();
+      return (db.prospects || []).find((p) => (e && p.email === e) || (n && p.company.toLowerCase() === n)) || null;
+    }
+    function addProspect(f, by) {
+      db.prospects = db.prospects || [];
+      const p = { id: id('pr'), createdAt: now().toISOString(), company: str(f.company, 100), contact: str(f.contact, 80), email: str(f.email, 120).toLowerCase(), phone: str(f.phone, 30), city: cleanCity(f.city), fleet: str(f.fleet, 20), website: str(f.website, 160),
+        source: str(f.source, 60) || 'Added by hand', stage: PROSPECT_STAGES.includes(f.stage) ? f.stage : 'new', followUpOn: dateOk(f.followUpOn) ? f.followUpOn : '', followUpNote: str(f.followUpNote, 200), companyId: f.companyId || null, activity: [] };
+      if (f.note) p.activity.push({ id: id('pa'), at: p.createdAt, by: by || 'Website', kind: 'note', text: str(f.note, 1000) });
+      db.prospects.unshift(p);
+      return p;
+    }
+    const logProspect = (p, by, kind, text) => { p.activity = p.activity || []; p.activity.unshift({ id: id('pa'), at: now().toISOString(), by, kind, text: str(text, 2000) }); if (p.activity.length > 300) p.activity.length = 300; p.updatedAt = now().toISOString(); };
+    // A company that signs up on the website moves its prospect to Signed (or gets one).
+    function prospectSignedUp(c, admin) {
+      const p = findProspectFor(admin.email, c.name);
+      if (p) { if (p.stage !== 'signed') logProspect(p, 'Website', 'stage', 'Signed up on limorelay.com.'); p.stage = 'signed'; p.companyId = c.id; p.followUpOn = ''; return; }
+      addProspect({ company: c.name, contact: admin.name, email: admin.email, phone: admin.phone, city: c.signup && c.signup.city, fleet: c.signup && c.signup.fleet, source: 'Signed up on the website', stage: 'signed', companyId: c.id, note: c.signup && c.signup.note }, 'Website');
+    }
+    function crmOverview() {
+      const list = db.prospects || [];
+      const today = localParts(now().toISOString(), 'America/Los_Angeles').date;
+      const cities = {};
+      const city = (name) => { const k = cityKey(name); if (!k) return null; return cities[k] || (cities[k] = { city: cleanCity(name), members: [], prospects: 0, open: 0 }); };
+      const linked = new Set();
+      for (const c of db.companies) {
+        if (c.house || c.status === 'pending' || c.sample) continue;
+        const x = city(coCity(c)); if (x) { x.members.push(c.name); linked.add(c.id); }
+      }
+      for (const p of list) {
+        const x = city(p.city); if (!x) continue;
+        x.prospects++;
+        if (!['signed', 'lost'].includes(p.stage)) x.open++;
+        if (p.stage === 'signed' && !(p.companyId && linked.has(p.companyId)) && !x.members.includes(p.company)) x.members.push(p.company);
+      }
+      return {
+        stages: PROSPECT_STAGES, goal: CITY_GOAL, today,
+        prospects: list.map(prospectView),
+        cities: Object.values(cities).map((x) => ({ ...x, signed: x.members.length })).sort((a, b) => b.signed - a.signed || b.open - a.open || a.city.localeCompare(b.city)),
+        due: list.filter((p) => p.followUpOn && p.followUpOn <= today && !['signed', 'lost'].includes(p.stage)).length,
+        digest: plat().crmDigest !== false,
+      };
+    }
+    def('owner.crm', ['owner'], false, () => crmOverview());
+    def('owner.saveProspect', ['owner'], true, (ctx, a) => {
+      const company = str(a.company, 100);
+      if (company.length < 2) fail('Enter the company name.');
+      const email = str(a.email, 120).toLowerCase();
+      if (email && !emailOk(email)) fail('Check the email address.');
+      if (a.followUpOn && !dateOk(a.followUpOn)) fail('Choose a follow-up date.');
+      if (a.stage && !PROSPECT_STAGES.includes(a.stage)) fail('Choose a stage.');
+      let p = a.id ? (db.prospects || []).find((x) => x.id === a.id) : null;
+      if (a.id && !p) fail('Prospect not found.', 404);
+      if (!p) {
+        const dup = findProspectFor(email, '') || (db.prospects || []).find((x) => x.company.toLowerCase() === company.toLowerCase() && cityKey(x.city) === cityKey(a.city));
+        if (dup) fail(`${dup.company} is already in your list.`);
+        p = addProspect({ ...a, company, email }, ctx.user.name);
+        return prospectView(p);
+      }
+      if (a.stage && a.stage !== p.stage) logProspect(p, ctx.user.name, 'stage', `Stage: ${p.stage} to ${a.stage}.`);
+      Object.assign(p, { company, contact: str(a.contact, 80), email, phone: str(a.phone, 30), city: cleanCity(a.city), fleet: str(a.fleet, 20), website: str(a.website, 160), stage: a.stage || p.stage,
+        followUpOn: a.followUpOn || '', followUpNote: a.followUpOn ? str(a.followUpNote, 200) : '', updatedAt: now().toISOString() });
+      if (['signed', 'lost'].includes(p.stage)) p.followUpOn = '';
+      return prospectView(p);
+    });
+    def('owner.prospectStage', ['owner'], true, (ctx, a) => {
+      const p = (db.prospects || []).find((x) => x.id === a.id);
+      if (!p) fail('Prospect not found.', 404);
+      if (!PROSPECT_STAGES.includes(a.stage)) fail('Choose a stage.');
+      if (a.stage !== p.stage) { logProspect(p, ctx.user.name, 'stage', `Stage: ${p.stage} to ${a.stage}.`); p.stage = a.stage; }
+      if (['signed', 'lost'].includes(p.stage)) p.followUpOn = '';
+      return prospectView(p);
+    });
+    def('owner.prospectNote', ['owner'], true, (ctx, a) => {
+      const p = (db.prospects || []).find((x) => x.id === a.id);
+      if (!p) fail('Prospect not found.', 404);
+      if (a.remove) { p.activity = (p.activity || []).filter((x) => x.id !== a.noteId); return prospectView(p); }
+      const text = str(a.text, 2000);
+      if (text.length < 2) fail('Write the note first.');
+      logProspect(p, ctx.user.name, ['call', 'email', 'text', 'meeting', 'note'].includes(a.kind) ? a.kind : 'note', text);
+      if (['call', 'email', 'text', 'meeting'].includes(a.kind) && p.stage === 'new') { p.stage = 'contacted'; }
+      if ('followUpOn' in a) { if (a.followUpOn && !dateOk(a.followUpOn)) fail('Choose a follow-up date.'); p.followUpOn = a.followUpOn || ''; p.followUpNote = a.followUpOn ? str(a.followUpNote, 200) : ''; }
+      return prospectView(p);
+    });
+    def('owner.prospectEmail', ['owner'], true, (ctx, a) => {
+      const p = (db.prospects || []).find((x) => x.id === a.id);
+      if (!p) fail('Prospect not found.', 404);
+      if (!emailOk(p.email || '')) fail('Add an email address for this company first.');
+      const subject = str(a.subject, 120).replace(/\s+/g, ' ');
+      const body = String(a.body == null ? '' : a.body).replace(/\r/g, '').trim().slice(0, 5000);
+      if (subject.length < 3) fail('Enter the email subject.');
+      if (body.length < 10) fail('Write the email text.');
+      db.messages.unshift({ id: id('msg'), companyId: null, tripId: null, ref: '', at: now().toISOString(), recipient: p.email, channel: 'email', kind: 'prospect', metered: true, subject, body,
+        ...(emailOk(ctx.user.email || '') ? { replyTo: ctx.user.email } : {}) });
+      logProspect(p, ctx.user.name, 'email', `Email sent: ${subject}\n\n${body}`);
+      if (p.stage === 'new') p.stage = 'contacted';
+      if ('followUpOn' in a && dateOk(a.followUpOn)) { p.followUpOn = a.followUpOn; p.followUpNote = str(a.followUpNote, 200) || 'Check for a reply'; }
+      return prospectView(p);
+    });
+    def('owner.deleteProspect', ['owner'], true, (ctx, a) => {
+      const before = (db.prospects || []).length;
+      db.prospects = (db.prospects || []).filter((x) => x.id !== a.id);
+      if (db.prospects.length === before) fail('Prospect not found.', 404);
+      return { ok: true };
+    });
+    // Rows from a spreadsheet. Rows already in the list (same email, or same name and city) are skipped.
+    def('owner.importProspects', ['owner'], true, (ctx, a) => {
+      const rows = Array.isArray(a.rows) ? a.rows.slice(0, 2000) : [];
+      if (!rows.length) fail('No rows to add.');
+      let added = 0, skipped = 0;
+      for (const r of rows) {
+        const company = str(r.company, 100), email = str(r.email, 120).toLowerCase();
+        if (company.length < 2) { skipped++; continue; }
+        const dup = (email && findProspectFor(email, '')) || (db.prospects || []).find((x) => x.company.toLowerCase() === company.toLowerCase() && cityKey(x.city) === cityKey(r.city));
+        if (dup) { skipped++; continue; }
+        addProspect({ ...r, company, email: emailOk(email) ? email : '', source: str(r.source, 60) || 'Spreadsheet', stage: PROSPECT_STAGES.includes(String(r.stage || '').toLowerCase()) ? String(r.stage).toLowerCase() : 'new' }, ctx.user.name);
+        added++;
+      }
+      return { added, skipped };
+    });
+    def('owner.crmSettings', ['owner'], true, (ctx, a) => { plat().crmDigest = a.digest !== false && a.digest !== 'false'; return { digest: plat().crmDigest }; });
+    // Morning email to the owner (Pacific time, from 8 AM) listing today's follow-ups.
+    function crmDigestTick() {
+      if (!db.prospects || !db.prospects.length || plat().crmDigest === false) return false;
+      const lp = localParts(now().toISOString(), 'America/Los_Angeles');
+      if (lp.hour < 8 || plat().crmDigestDay === lp.date) return false;
+      plat().crmDigestDay = lp.date;
+      const due = db.prospects.filter((p) => p.followUpOn && p.followUpOn <= lp.date && !['signed', 'lost'].includes(p.stage));
+      const owner = db.users.find((u) => u.role === 'owner' && u.active !== false);
+      if (!due.length || !owner || !emailOk(owner.email || '')) return true;
+      const lines = due.slice(0, 40).map((p) => `- ${p.company}${p.city ? ' (' + p.city + ')' : ''}${p.followUpNote ? ': ' + p.followUpNote : ''}${p.phone ? ', ' + p.phone : ''}${p.followUpOn < lp.date ? ' [late]' : ''}`);
+      db.messages.unshift({ id: id('msg'), companyId: null, tripId: null, ref: '', at: now().toISOString(), recipient: owner.email, channel: 'email', kind: 'crm_digest', metered: true,
+        subject: `Follow up today: ${due.length} compan${due.length === 1 ? 'y' : 'ies'}`,
+        body: `Good morning. These companies are due for a follow-up today:\n\n${lines.join('\n')}${due.length > 40 ? `\n...and ${due.length - 40} more.` : ''}\n\nOpen Sales in your LimoRelay owner login: ${siteUrl()}` });
+      return true;
+    }
     def('owner.plans', ['owner'], false, () => ({ plans: clone(PLANS), yearlyMonths: YEARLY_MONTHS, trialDays: TRIAL_DAYS, texts: textPlan().plans }));
     def('owner.companies', ['owner'], false, () => {
       const m = monthKey(now());
@@ -8856,6 +9092,7 @@
         if (autoInvoiceTick()) changed = true;
         if (purgeDeleted()) changed = true;
         if (marketingTick()) changed = true;
+        if (crmDigestTick()) changed = true;
         if (changed) { syncFarmouts(); syncCredits(); meterTexts(); save(db); }
         return changed;
       },
