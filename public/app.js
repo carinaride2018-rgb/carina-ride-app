@@ -1676,7 +1676,7 @@
     $('#tr-company', v).oninput = () => { if (!slugEdited) { $('#tr-slug', v).value = slugOf($('#tr-company', v).value); showSlug(); if ($('#tr-slug', v).closest('.field.bad')) checkSignup($('#tr-form', v), $('#tr-slug', v)); } };
     $('#tr-slug', v).oninput = () => { slugEdited = true; showSlug(); };
     // When the owner approves sign-ups by hand, say so before they sign up.
-    api('public.signupInfo').then((r) => { const l = $('#tr-lead', v); if (l && !r.instant) l.innerHTML = `It takes two minutes. We welcome every new member personally and email you as soon as you’re approved, within 3 to 7 business days. ${PLATFORM} is free, with no card needed. Questions? Email ${mailLink()}.`; }).catch(() => {});
+    api('public.signupInfo').then((r) => { platAdsLoad(r.ads); const l = $('#tr-lead', v); if (l && !r.instant) l.innerHTML = `It takes two minutes. We welcome every new member personally and email you as soon as you’re approved, within 3 to 7 business days. ${PLATFORM} is free, with no card needed. Questions? Email ${mailLink()}.`; }).catch(() => {});
     // Every field must be filled in correctly; the problems show under each field.
     const SIGNUP_CHECKS = [
       ['company', (x) => x.trim().length >= 2, 'Enter your company name.'],
@@ -1712,7 +1712,9 @@
       $('#tr-err', v).innerHTML = '';
       await busy($('#tr-go', v), async () => {
         try {
-          const res = await api('public.companySignup', { ...f, setupHelp: $('#tr-help', v).checked, terms: $('#tr-terms', v).checked });
+          const res = await api('public.companySignup', { ...f, setupHelp: $('#tr-help', v).checked, terms: $('#tr-terms', v).checked, ad: adStored() });
+          // Count the sign-up in Google Ads (a company, never a passenger booking).
+          await platAdsSignup(res.signupId);
           // Trial started: sign them straight in to the setup guide.
           if (res.started) {
             setSession({ token: res.token, user: res.user, company: res.company, remember: true });
@@ -3797,18 +3799,50 @@
   // Google Ads: load the company's tag on its booking page (keeps the ad click
   // id) and count each booking as a conversion with its fare.
   const adsTagOf = (co) => (!DEMO && co && /^AW-\d+\/[\w-]+$/.test(co.adsTag || '') ? co.adsTag : '');
-  let adsLoaded = '';
-  function adsLoad(co) {
-    const tag = adsTagOf(co); if (!tag) return false;
-    const aw = tag.split('/')[0];
+  const adsLoaded = new Set();
+  function gtagLoad(aw) {
     window.dataLayer = window.dataLayer || [];
     if (!window.gtag) window.gtag = function () { window.dataLayer.push(arguments); };
-    if (adsLoaded !== aw) {
-      adsLoaded = aw;
+    if (adsLoaded.has(aw)) return;
+    if (!adsLoaded.size) {
       const sc = document.createElement('script'); sc.async = true; sc.src = 'https://www.googletagmanager.com/gtag/js?id=' + encodeURIComponent(aw); document.head.appendChild(sc);
-      window.gtag('js', new Date()); window.gtag('config', aw);
+      window.gtag('js', new Date());
     }
+    adsLoaded.add(aw);
+    window.gtag('config', aw);
+  }
+  function adsLoad(co) {
+    const tag = adsTagOf(co); if (!tag) return false;
+    gtagLoad(tag.split('/')[0]);
     return true;
+  }
+  // LimoRelay's own Google Ads (the owner sets the ID under Sales). The tag
+  // runs on the LimoRelay home page; a company sign-up counts as a conversion.
+  let platAds = null;
+  const platAdsOk = (a) => !DEMO && a && /^AW-\d+$/.test(a.tagId || '') && /^[\w-]+$/.test(a.label || '');
+  function platAdsLoad(a) { if (a) platAds = a; if (!platAdsOk(platAds)) return false; gtagLoad(platAds.tagId); return true; }
+  function platAdsSignup(id) {
+    if (!platAdsLoad()) return Promise.resolve();
+    return new Promise((done) => {
+      const end = setTimeout(done, 1200);
+      window.gtag('event', 'conversion', { send_to: `${platAds.tagId}/${platAds.label}`, value: 1.0, currency: 'USD', ...(id ? { transaction_id: String(id) } : {}), event_callback: () => { clearTimeout(end); done(); } });
+    });
+  }
+  // The ad click id and utm_ words from the page a visitor lands on, kept
+  // 90 days so a sign-up later still shows where they came from.
+  const AD_KEY = 'lr_ad';
+  function adCapture() {
+    let qs; try { qs = new URLSearchParams(location.search); } catch (e) { return false; }
+    const ad = {};
+    for (const [k, n] of [['gclid', 'gclid'], ['gbraid', 'gbraid'], ['wbraid', 'wbraid'], ['utm_source', 'source'], ['utm_medium', 'medium'], ['utm_campaign', 'campaign'], ['utm_term', 'term'], ['utm_content', 'content']]) { const x = qs.get(k); if (x) ad[n] = x.slice(0, 200); }
+    if (!Object.keys(ad).length) return false;
+    ad.landing = (location.pathname + location.hash).slice(0, 200); ad.at = new Date().toISOString();
+    try { localStorage.setItem(AD_KEY, JSON.stringify(ad)); } catch (e) { /* storage blocked */ }
+    return true;
+  }
+  function adStored() {
+    try { const ad = JSON.parse(localStorage.getItem(AD_KEY) || 'null'); if (ad && Date.now() - new Date(ad.at).getTime() < 90 * 864e5) return ad; } catch (e) { /* none */ }
+    return null;
   }
   function adsBooked(t, co) {
     if (!t || !adsLoad(co)) return Promise.resolve();
@@ -7013,6 +7047,15 @@
           ${d.stages.map((st) => `<div class="tile"><span class="label">${STAGE_LABEL[st]}</span><b>${count(st)}</b></div>`).join('')}
           <div class="tile"><span class="label">Cities at goal</span><b>${met} of ${d.cities.length}</b></div></div>
         <label class="switch" style="margin-bottom:14px"><input type="checkbox" id="sl-digest" ${d.digest ? 'checked' : ''}><span>Email me each morning (8 AM Pacific) with the companies to follow up with that day</span></label>
+        <details class="card" id="sl-ads" style="margin-bottom:14px;padding:10px 14px"><summary><b>Google Ads</b> <span class="small muted">${d.ads && d.ads.on ? `On · ${esc(d.ads.tagId)}` : 'Off'}</span></summary>
+          <form id="sl-adsf" class="stack" style="margin-top:10px" novalidate>
+            <p class="small muted" style="margin:0">The Google tag runs on the LimoRelay home page. Each company sign-up counts as one conversion. Passenger bookings are not counted here. Companies that come from an ad show <b>Google Ads</b> as their source.</p>
+            <label class="switch"><input type="checkbox" name="on" ${d.ads && d.ads.on ? 'checked' : ''}><span>Send sign-ups to Google Ads</span></label>
+            <div class="grid2"><label class="field"><span>Tag ID</span><input name="tagId" class="mono" placeholder="AW-123456789" value="${esc((d.ads && d.ads.tagId) || '')}"></label>
+              <label class="field"><span>Sign-up conversion label</span><input name="label" class="mono" placeholder="AbCdEf123" value="${esc((d.ads && d.ads.label) || '')}"><span class="hint">In Google Ads: Goals > Conversions > Sign-up > Tag setup. It is the part after the slash in send_to.</span></label></div>
+            <div id="sl-adserr"></div>
+            <div><button class="btn primary" type="submit">Save</button></div>
+          </form></details>
         <div class="subtabs"><button type="button" data-sv="list" aria-pressed="${salesView === 'list'}">Companies</button><button type="button" data-sv="cities" aria-pressed="${salesView === 'cities'}">Cities</button></div>
         <div id="sl-body"></div>`;
       const body = $('#sl-body', v);
@@ -7051,6 +7094,7 @@
       };
       (salesView === 'cities' ? drawCities : drawList)();
       $$('[data-sv]', v).forEach((b) => { b.onclick = () => { salesView = b.dataset.sv; drawSales(v); }; });
+      $('#sl-adsf', v).onsubmit = (e) => { e.preventDefault(); busy($('button[type=submit]', e.target), async () => { const f = formData(e.target); try { const r = await api('owner.adsSettings', { on: e.target.elements.on.checked, tagId: f.tagId, label: f.label }); toast(r.on ? 'Google Ads saved.' : 'Google Ads is off.'); $('#sl-adserr', v).innerHTML = ''; $('#sl-ads summary .muted', v).textContent = r.on ? `On · ${r.tagId}` : 'Off'; } catch (err) { showErr($('#sl-adserr', v), err); } }); };
       $('#sl-digest', v).onchange = async (e) => { try { await api('owner.crmSettings', { digest: e.target.checked }); toast(e.target.checked ? 'Morning email on.' : 'Morning email off.'); } catch (err) { toast(err.message, true); } };
       $('#sl-add', v).onclick = () => prospectModal(null);
       $('#sl-imp', v).onclick = () => importProspects();
@@ -7079,7 +7123,7 @@
           ${isNew ? '' : `<section class="stack" style="margin-top:18px;gap:8px"><div class="spread"><h3 style="margin:0">Activity</h3>${p.website ? `<a class="small" href="${esc(/^https?:/.test(p.website) ? p.website : 'https://' + p.website)}" target="_blank" rel="noopener">Open website</a>` : ''}</div>
             <div class="row" style="gap:8px;align-items:flex-start;flex-wrap:wrap"><select class="input" id="pa-kind" style="width:auto">${['call', 'note', 'email', 'text', 'meeting'].map((k) => `<option value="${k}">${ACT_LABEL[k]}</option>`).join('')}</select>
               <textarea class="input" id="pa-text" rows="2" placeholder="What happened? e.g. Spoke to the owner, wants a demo Friday" style="flex:1;min-width:220px"></textarea><button class="btn" type="button" id="pa-add">Add</button></div>
-            <p class="small faint" style="margin:0">Added ${esc(fmtDate(p.createdAt))} · ${esc(p.source || '')}</p>
+            <p class="small faint" style="margin:0">Added ${esc(fmtDate(p.createdAt))} · ${esc(p.source || '')}${p.ad ? esc([p.ad.term ? `keyword “${p.ad.term}”` : '', p.ad.gclid ? 'ad click' : ''].filter(Boolean).map((x) => ' · ' + x).join('')) : ''}</p>
             <ul class="stack" id="pa-list" style="list-style:none;margin:0;padding:0;gap:0">${actHtml(p.activity)}</ul></section>`}`,
           footer: `${isNew ? '' : '<button class="btn danger" type="button" id="pf-del">Delete</button>'}${!isNew && p.email ? '<button class="btn" type="button" id="pf-mail">Send email</button>' : ''}<span class="grow"></span><button class="btn" type="button" data-close>Close</button><button class="btn primary" type="button" id="pf-save">Save</button>` });
         $('[data-close]', m).onclick = closeModal;
@@ -7446,6 +7490,9 @@
 
   // ---- Boot -----------------------------------------------------------------
   (async function boot() {
+    // Arrived from an ad: keep its details and start the Google tag at once,
+    // while the click id is still in the address.
+    if (adCapture() && !DEMO) api('public.signupInfo').then((r) => platAdsLoad(r.ads)).catch(() => {});
     if (session) {
       try { const me = await api('auth.me'); setSession({ ...session, user: me.user, company: me.company }); }
       catch (e) { setSession(null); }

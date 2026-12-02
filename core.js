@@ -7265,6 +7265,29 @@
       : `${c.name}'s account is paused. Contact the platform owner.`;
     // A new company record with LimoRelay's default rates and settings.
     const plat = () => db.platform || (db.platform = { approveSignups: false });
+    // LimoRelay's own Google Ads (Dawit 2026-12-02): the tag runs on the home
+    // page and a conversion is counted when a limo company signs up. The owner
+    // can change the ID and label under Sales > Google Ads.
+    const GADS_DEFAULT = { on: true, tagId: 'AW-774934890', label: 'TX5mCKKWv8MdEOqiwvEC' };
+    const gads = () => ({ ...GADS_DEFAULT, ...(plat().gads || {}) });
+    const gadsPublic = () => { const g = gads(); return g.on && g.tagId ? { tagId: g.tagId, label: g.label || '' } : null; };
+    // Where a sign-up came from: the Google click id and the utm_ words kept
+    // from the first page they landed on.
+    function cleanAd(x) {
+      if (!x || typeof x !== 'object') return null;
+      const word = (v, n) => str(v, n).replace(/[^\w .:\/@+-]/g, '').trim();
+      const ad = { gclid: str(x.gclid, 200).replace(/[^\w-]/g, ''), gbraid: str(x.gbraid, 200).replace(/[^\w-]/g, ''), wbraid: str(x.wbraid, 200).replace(/[^\w-]/g, ''),
+        source: word(x.source, 60), medium: word(x.medium, 60), campaign: word(x.campaign, 100), term: word(x.term, 100), content: word(x.content, 100), landing: str(x.landing, 200), at: dateOk(String(x.at || '').slice(0, 10)) ? str(x.at, 30) : '' };
+      for (const k of Object.keys(ad)) if (!ad[k]) delete ad[k];
+      return ad.gclid || ad.gbraid || ad.wbraid || ad.source || ad.campaign ? ad : null;
+    }
+    const fromGoogleAds = (ad) => !!(ad && (ad.gclid || ad.gbraid || ad.wbraid || (/^(google|adwords)$/i.test(ad.source || '') && /^(cpc|ppc|paid|paidsearch|sem)$/i.test(ad.medium || ''))));
+    // The Sales source line: "Google Ads · <campaign>", or the utm source.
+    function adSourceLabel(ad) {
+      if (!ad) return '';
+      const name = fromGoogleAds(ad) ? 'Google Ads' : ad.source ? ad.source.charAt(0).toUpperCase() + ad.source.slice(1) : 'Ad';
+      return str(ad.campaign ? `${name} · ${ad.campaign}` : name, 60);
+    }
     const SIGNUP_TZ = ['America/Los_Angeles', 'America/Denver', 'America/Phoenix', 'America/Chicago', 'America/New_York', 'America/Anchorage', 'Pacific/Honolulu'];
     function makeCompany(f) {
       const plan = PLANS[f.plan] ? f.plan : 'free';
@@ -7312,6 +7335,8 @@
       const tz = SIGNUP_TZ.includes(a.timezone) ? a.timezone : 'America/Los_Angeles';
       const c = makeCompany({ name: company, slug, plan, phone, email, status: instant ? 'active' : 'pending', timezone: tz });
       c.signup = { city, fleet, note, at: c.createdAt };
+      const ad = cleanAd(a.ad);
+      if (ad) c.signup.ad = ad;
       if (a.setupHelp) c.setupHelp = { askedAt: c.createdAt, price: SETUP_HELP_PRICE, invoiceId: null };
       c.setup = {};
       if (instant) c.approvedAt = c.createdAt;
@@ -7327,15 +7352,15 @@
           body: `New company on LimoRelay: ${company}${city ? ', ' + city : ''}. ${name}, ${email}, ${phone}${fleet ? '. Fleet: ' + fleet + ' vehicles' : ''}. They can start right away.${c.setupHelp ? ` They want setup help ($${SETUP_HELP_PRICE}): load their cars, rates and customers.` : ''}${note ? ' Note: ' + note : ''}` });
         const token = randomId(24);
         db.sessions[token] = { userId: u.id, at: now().toISOString() };
-        return { ok: true, started: true, email, token, user: pubUser(u), company: pubCompany(c) };
+        return { ok: true, started: true, email, token, user: pubUser(u), company: pubCompany(c), signupId: c.id };
       }
       mailUser(u, null, 'signup', `Welcome aboard, ${name.split(' ')[0]}! We've received the sign-up for ${company} on LimoRelay. We welcome every new member personally and will email you at ${email} as soon as you're approved, within 3 to 7 business days. LimoRelay is free, with no card needed. Questions? Reply to this email or write to ${PLATFORM_EMAIL}.`);
       const owner = db.users.find((x) => x.role === 'owner' && x.active !== false);
       if (owner && owner.email) db.messages.unshift({ id: id('msg'), companyId: null, tripId: null, ref: '', at: c.createdAt, recipient: owner.email, channel: 'email', kind: 'signup', metered: true, replyTo: email,
         body: `New company sign-up waiting for your approval: ${company}${city ? ', ' + city : ''}. ${name}, ${email}, ${phone}${fleet ? '. Fleet: ' + fleet + ' vehicles' : ''}.${c.setupHelp ? ` They want setup help ($${SETUP_HELP_PRICE}).` : ''}${note ? ' Note: ' + note : ''} Approve or decline it at ${siteUrl()} under Companies.` });
-      return { ok: true, company, email };
+      return { ok: true, company, email, signupId: c.id };
     });
-    def('public.signupInfo', 'public', false, () => ({ instant: !plat().approveSignups }));
+    def('public.signupInfo', 'public', false, () => ({ instant: !plat().approveSignups, ads: gadsPublic() }));
     def('owner.platform', ['owner'], false, () => ({ approveSignups: !!plat().approveSignups }));
     def('owner.savePlatform', ['owner'], true, (ctx, a) => { plat().approveSignups = !!a.approveSignups; return { approveSignups: plat().approveSignups }; });
     def('owner.reviewSignup', ['owner'], true, (ctx, a) => {
@@ -7367,11 +7392,12 @@
       db.leads = db.leads || [];
       if (db.leads.some((l) => l.email === email && new Date(l.at).getTime() > day)) return { ok: true, again: true };
       if (db.leads.filter((l) => new Date(l.at).getTime() > now().getTime() - 3600e3).length >= 30) fail('Too many requests right now. Please try again later.', 429);
-      const lead = { id: id('lead'), at: now().toISOString(), name, company, email, phone, city, fleet, note, status: 'new' };
+      const ad = cleanAd(a.ad);
+      const lead = { id: id('lead'), at: now().toISOString(), name, company, email, phone, city, fleet, note, status: 'new', ...(ad ? { ad } : {}) };
       db.leads.unshift(lead);
       const pr = findProspectFor(email, company);
-      if (pr) logProspect(pr, 'Website', 'note', `Asked to join from the home page.${note ? ' ' + note : ''}`);
-      else addProspect({ company, contact: name, email, phone, city, fleet, source: 'Home page form', note }, 'Website');
+      if (pr) { logProspect(pr, 'Website', 'note', `Asked to join from the home page.${note ? ' ' + note : ''}`); prospectAd(pr, ad); }
+      else { const np = addProspect({ company, contact: name, email, phone, city, fleet, source: adSourceLabel(ad) || 'Home page form', note }, 'Website'); if (ad) np.ad = ad; }
       const owner = db.users.find((u) => u.role === 'owner' && u.active !== false);
       if (owner && owner.email) db.messages.unshift({ id: id('msg'), companyId: null, tripId: null, ref: 'Trial', at: lead.at, recipient: owner.email, channel: 'email', kind: 'lead', metered: true, replyTo: email,
         body: `New free-trial request: ${name}, ${company}${city ? ', ' + city : ''}. Email ${email}${phone ? ', phone ' + phone : ''}${fleet ? '. Fleet: ' + fleet + ' vehicles' : ''}.${note ? ' Note: ' + note : ''}` });
@@ -7408,10 +7434,21 @@
     }
     const logProspect = (p, by, kind, text) => { p.activity = p.activity || []; p.activity.unshift({ id: id('pa'), at: now().toISOString(), by, kind, text: str(text, 2000) }); if (p.activity.length > 300) p.activity.length = 300; p.updatedAt = now().toISOString(); };
     // A company that signs up on the website moves its prospect to Signed (or gets one).
+    // An ad click on an existing prospect: note it, and show it as the source
+    // unless the owner set the source by hand.
+    function prospectAd(p, ad) {
+      if (!ad) return;
+      p.ad = ad;
+      const label = adSourceLabel(ad);
+      if (['Home page form', 'Signed up on the website', 'Added by hand', ''].includes(p.source || '')) p.source = label;
+      logProspect(p, 'Website', 'note', `Came from ${label}${ad.gclid ? ' (Google ad click)' : ''}.`);
+    }
     function prospectSignedUp(c, admin) {
+      const ad = c.signup && c.signup.ad;
       const p = findProspectFor(admin.email, c.name);
-      if (p) { if (p.stage !== 'signed') logProspect(p, 'Website', 'stage', 'Signed up on limorelay.com.'); p.stage = 'signed'; p.companyId = c.id; p.followUpOn = ''; return; }
-      addProspect({ company: c.name, contact: admin.name, email: admin.email, phone: admin.phone, city: c.signup && c.signup.city, fleet: c.signup && c.signup.fleet, source: 'Signed up on the website', stage: 'signed', companyId: c.id, note: c.signup && c.signup.note }, 'Website');
+      if (p) { if (p.stage !== 'signed') logProspect(p, 'Website', 'stage', 'Signed up on limorelay.com.'); p.stage = 'signed'; p.companyId = c.id; p.followUpOn = ''; prospectAd(p, ad); return; }
+      const np = addProspect({ company: c.name, contact: admin.name, email: admin.email, phone: admin.phone, city: c.signup && c.signup.city, fleet: c.signup && c.signup.fleet, source: adSourceLabel(ad) || 'Signed up on the website', stage: 'signed', companyId: c.id, note: c.signup && c.signup.note }, 'Website');
+      if (ad) np.ad = ad;
     }
     function crmOverview() {
       const list = db.prospects || [];
@@ -7435,6 +7472,7 @@
         cities: Object.values(cities).map((x) => ({ ...x, signed: x.members.length })).sort((a, b) => b.signed - a.signed || b.open - a.open || a.city.localeCompare(b.city)),
         due: list.filter((p) => p.followUpOn && p.followUpOn <= today && !['signed', 'lost'].includes(p.stage)).length,
         digest: plat().crmDigest !== false,
+        ads: gads(),
       };
     }
     def('owner.crm', ['owner'], false, () => crmOverview());
@@ -7513,6 +7551,15 @@
         added++;
       }
       return { added, skipped };
+    });
+    def('owner.adsSettings', ['owner'], true, (ctx, a) => {
+      const tagId = str(a.tagId, 40).replace(/\s+/g, '').toUpperCase(), label = str(a.label, 80).replace(/\s+/g, '');
+      const on = a.on !== false && a.on !== 'false';
+      if (on && !/^AW-\d{6,15}$/.test(tagId)) fail('The tag ID looks like AW-123456789.');
+      if (label && !/^[\w-]{4,64}$/.test(label)) fail('The conversion label is letters and numbers only, like AbCdEf123.');
+      if (on && !label) fail('Enter the conversion label for sign-ups.');
+      plat().gads = { on, tagId: tagId || GADS_DEFAULT.tagId, label: label || GADS_DEFAULT.label };
+      return gads();
     });
     def('owner.crmSettings', ['owner'], true, (ctx, a) => { plat().crmDigest = a.digest !== false && a.digest !== 'false'; return { digest: plat().crmDigest }; });
     // Morning email to the owner (Pacific time, from 8 AM) listing today's follow-ups.
