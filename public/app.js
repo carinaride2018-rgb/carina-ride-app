@@ -3847,6 +3847,73 @@
   const pct = (n) => n == null ? '—' : n + '%';
 
   let inboxTimer = null;
+  // Saves a file to the viewer's computer (also used by the owner's Company list).
+  async function saveFile(name, text, type) {
+    // Inside the hosted demo the page can't download directly; ask the viewer through the host.
+    const dl = window.claude && window.claude.use ? await window.claude.use('downloads').catch(() => null) : null;
+    if (dl) {
+      try { await dl.save({ filename: name, data: text }); return true; } catch (e) { if (e && e.code === 'declined') return false; }
+    }
+    const url = URL.createObjectURL(new Blob([text], { type }));
+    const a = document.createElement('a'); a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+    return true;
+  }
+  // Spreadsheet readers, shared by the trip import and the owner's Sales import.
+  function parseCsv(text) {
+    const rows = []; let row = [], cell = '', q = false;
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i];
+      if (q) { if (ch === '"') { if (text[i + 1] === '"') { cell += '"'; i++; } else q = false; } else cell += ch; }
+      else if (ch === '"') q = true;
+      else if (ch === ',' || ch === '\t') { row.push(cell); cell = ''; }
+      else if (ch === '\n' || ch === '\r') { if (ch === '\r' && text[i + 1] === '\n') i++; row.push(cell); cell = ''; if (row.some((x) => x.trim())) rows.push(row); row = []; }
+      else cell += ch;
+    }
+    row.push(cell); if (row.some((x) => x.trim())) rows.push(row);
+    return rows;
+  }
+  // Excel .xlsx without a library: it's a zip of XML files. Reads the first
+  // sheet; date and time cells (Excel day numbers) become 2026-10-25 / 14:30.
+  async function readXlsx(buf) {
+    const dv = new DataView(buf), u8 = new Uint8Array(buf), dec = new TextDecoder();
+    let eocd = -1;
+    for (let i = buf.byteLength - 22; i >= Math.max(0, buf.byteLength - 66000); i--) if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+    if (eocd < 0) throw new Error("This doesn't look like an Excel .xlsx file. Save it as .xlsx or CSV and try again.");
+    const files = {};
+    let p = dv.getUint32(eocd + 16, true);
+    for (let n = dv.getUint16(eocd + 10, true); n > 0; n--) {
+      const method = dv.getUint16(p + 10, true), size = dv.getUint32(p + 20, true), nl = dv.getUint16(p + 28, true), xl = dv.getUint16(p + 30, true), cl = dv.getUint16(p + 32, true), off = dv.getUint32(p + 42, true);
+      files[dec.decode(u8.subarray(p + 46, p + 46 + nl))] = { method, size, off };
+      p += 46 + nl + xl + cl;
+    }
+    const read = async (name) => {
+      const f = files[name]; if (!f) return '';
+      const start = f.off + 30 + dv.getUint16(f.off + 26, true) + dv.getUint16(f.off + 28, true);
+      const data = u8.subarray(start, start + f.size);
+      if (f.method === 0) return dec.decode(data);
+      if (typeof DecompressionStream === 'undefined') throw new Error('This browser can\'t open .xlsx files. Save the sheet as CSV and try again.');
+      return new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text();
+    };
+    const xml = (t) => new DOMParser().parseFromString(t, 'application/xml');
+    const shared = [...xml(await read('xl/sharedStrings.xml') || '<sst/>').getElementsByTagName('si')].map((si) => [...si.getElementsByTagName('t')].map((t) => t.textContent).join(''));
+    const sheetName = files['xl/worksheets/sheet1.xml'] ? 'xl/worksheets/sheet1.xml' : Object.keys(files).filter((k) => /^xl\/worksheets\/[^/]+\.xml$/.test(k)).sort()[0];
+    if (!sheetName) throw new Error('No sheet found in this Excel file.');
+    const doc = xml(await read(sheetName));
+    const grid = [];
+    for (const row of doc.getElementsByTagName('row')) {
+      const out = [];
+      for (const c of row.getElementsByTagName('c')) {
+        const ref = c.getAttribute('r') || '', letters = (ref.match(/^[A-Z]+/) || [''])[0];
+        const col = letters ? [...letters].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0) - 1 : out.length;
+        const t = c.getAttribute('t'), v = c.getElementsByTagName('v')[0];
+        let val = t === 's' ? shared[+(v && v.textContent)] || '' : t === 'inlineStr' ? [...c.getElementsByTagName('t')].map((x) => x.textContent).join('') : v ? v.textContent : '';
+        out[col] = { val, num: !t || t === 'n' ? Number(val) : NaN };
+      }
+      grid.push(out);
+    }
+    return grid;
+  }
   const STAFF_ROLES = ['admin', 'dispatcher'];
   function viewDispatch() {
     const isAdmin = session.user.role === 'admin';
@@ -3874,7 +3941,7 @@
     // Quick search --------------------------------------------------------------
     // One box for trips (ref, passenger, phone, address, flight), customers,
     // drivers, cars, company accounts and the pages and settings of this app.
-    let pendingCust = null;
+    let pendingCust = null, pendingMk = null;
     function jumpTo(t, find) {
       closeModal(); go2(t);
       if (!find) return;
@@ -4113,7 +4180,7 @@
             ${P.bookings ? '<div class="row" style="gap:8px"><button class="btn" type="button" id="d-find">&#128269; Book for a customer</button><button class="btn primary" type="button" id="d-new">New booking</button></div>' : ''}
           </div>
           ${serious.length ? `<details class="alerts" id="d-alerts" ${alertsOpen ? 'open' : ''}><summary><b>${serious.length} thing${serious.length === 1 ? '' : 's'} need${serious.length === 1 ? 's' : ''} attention</b> <span class="small faint">dispatch, flights, fleet, drivers and partners</span></summary>
-            <ul>${serious.map((a) => `<li class="al-${a.level}"><span class="pill ${a.level === 'bad' ? 's-cancelled' : 's-assigned'}">${a.area === 'flights' ? 'Flight' : a.area === 'fleet' ? 'Fleet' : a.area === 'network' ? 'Network' : a.area === 'dispatch' ? 'Dispatch' : a.area === 'billing' ? 'Billing' : a.area === 'quotes' ? 'Quotes' : a.area === 'inbox' ? 'Texts' : 'Driver'}</span>
+            <ul>${serious.map((a) => `<li class="al-${a.level}"><span class="pill ${a.level === 'bad' ? 's-cancelled' : 's-assigned'}">${a.area === 'flights' ? 'Flight' : a.area === 'fleet' ? 'Fleet' : a.area === 'network' ? 'Network' : a.area === 'dispatch' ? 'Dispatch' : a.area === 'billing' ? 'Billing' : a.area === 'quotes' ? 'Quotes' : a.area === 'inbox' ? 'Texts' : a.area === 'customers' ? 'Customers' : 'Driver'}</span>
               ${a.tripId ? `<button type="button" class="linkbtn" data-trip="${a.tripId}">${esc(a.text)}</button>` : `<button type="button" class="linkbtn" data-goto="${a.area}">${esc(a.text)}</button>`}</li>`).join('')}</ul></details>` : ''}
           <div class="board">
             <section class="lane unassigned" data-driver="">
@@ -4142,7 +4209,7 @@
         if ($('#d-find', v)) $('#d-find', v).onclick = () => openSearch('book');
         const al = $('#d-alerts', v); if (al) al.ontoggle = () => store.set('livery-alerts-open', al.open ? '1' : '0');
         $$('[data-trip]', v).forEach((b2) => { b2.onclick = () => tripModal(b2.dataset.trip, () => { last = ''; refresh(); }); });
-        $$('[data-goto]', v).forEach((b2) => { b2.onclick = () => { if (b2.dataset.goto === 'billing') { custSub = 'accounts'; go2('customers'); } else go2(b2.dataset.goto); }; });
+        $$('[data-goto]', v).forEach((b2) => { b2.onclick = () => { if (b2.dataset.goto === 'billing') { custSub = 'accounts'; go2('customers'); } else if (b2.dataset.goto === 'customers') { custSub = 'people'; custF.show = 'due'; go2('customers'); } else go2(b2.dataset.goto); }; });
         $$('.card', v).forEach((c) => {
           c.onclick = () => tripModal(c.dataset.id, () => { last = ''; refresh(); });
           c.onkeydown = (e) => { if (e.key === 'Enter') c.click(); };
@@ -5273,60 +5340,6 @@
 
     // Trip import: a CSV saved from Excel or Google Sheets, checked row by row before anything is saved.
     const IMPORT_COLS = [['date', 'Date'], ['time', 'Time'], ['passengerName', 'Passenger'], ['passengerPhone', 'Phone'], ['passengerEmail', 'Email'], ['pickup', 'Pickup'], ['dropoff', 'Drop-off'], ['vehicleType', 'Vehicle type'], ['passengers', 'Passengers'], ['service', 'Service'], ['hours', 'Hours'], ['flight', 'Flight'], ['account', 'Company account'], ['poNumber', 'PO number'], ['price', 'Price'], ['notes', 'Notes'], ['driver', 'Driver'], ['payment', 'Payment'], ['extRef', 'Old reference']];
-    function parseCsv(text) {
-      const rows = []; let row = [], cell = '', q = false;
-      for (let i = 0; i < text.length; i++) {
-        const ch = text[i];
-        if (q) { if (ch === '"') { if (text[i + 1] === '"') { cell += '"'; i++; } else q = false; } else cell += ch; }
-        else if (ch === '"') q = true;
-        else if (ch === ',' || ch === '\t') { row.push(cell); cell = ''; }
-        else if (ch === '\n' || ch === '\r') { if (ch === '\r' && text[i + 1] === '\n') i++; row.push(cell); cell = ''; if (row.some((x) => x.trim())) rows.push(row); row = []; }
-        else cell += ch;
-      }
-      row.push(cell); if (row.some((x) => x.trim())) rows.push(row);
-      return rows;
-    }
-    // Excel .xlsx without a library: it's a zip of XML files. Reads the first
-    // sheet; date and time cells (Excel day numbers) become 2026-10-25 / 14:30.
-    async function readXlsx(buf) {
-      const dv = new DataView(buf), u8 = new Uint8Array(buf), dec = new TextDecoder();
-      let eocd = -1;
-      for (let i = buf.byteLength - 22; i >= Math.max(0, buf.byteLength - 66000); i--) if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
-      if (eocd < 0) throw new Error("This doesn't look like an Excel .xlsx file. Save it as .xlsx or CSV and try again.");
-      const files = {};
-      let p = dv.getUint32(eocd + 16, true);
-      for (let n = dv.getUint16(eocd + 10, true); n > 0; n--) {
-        const method = dv.getUint16(p + 10, true), size = dv.getUint32(p + 20, true), nl = dv.getUint16(p + 28, true), xl = dv.getUint16(p + 30, true), cl = dv.getUint16(p + 32, true), off = dv.getUint32(p + 42, true);
-        files[dec.decode(u8.subarray(p + 46, p + 46 + nl))] = { method, size, off };
-        p += 46 + nl + xl + cl;
-      }
-      const read = async (name) => {
-        const f = files[name]; if (!f) return '';
-        const start = f.off + 30 + dv.getUint16(f.off + 26, true) + dv.getUint16(f.off + 28, true);
-        const data = u8.subarray(start, start + f.size);
-        if (f.method === 0) return dec.decode(data);
-        if (typeof DecompressionStream === 'undefined') throw new Error('This browser can\'t open .xlsx files. Save the sheet as CSV and try again.');
-        return new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text();
-      };
-      const xml = (t) => new DOMParser().parseFromString(t, 'application/xml');
-      const shared = [...xml(await read('xl/sharedStrings.xml') || '<sst/>').getElementsByTagName('si')].map((si) => [...si.getElementsByTagName('t')].map((t) => t.textContent).join(''));
-      const sheetName = files['xl/worksheets/sheet1.xml'] ? 'xl/worksheets/sheet1.xml' : Object.keys(files).filter((k) => /^xl\/worksheets\/[^/]+\.xml$/.test(k)).sort()[0];
-      if (!sheetName) throw new Error('No sheet found in this Excel file.');
-      const doc = xml(await read(sheetName));
-      const grid = [];
-      for (const row of doc.getElementsByTagName('row')) {
-        const out = [];
-        for (const c of row.getElementsByTagName('c')) {
-          const ref = c.getAttribute('r') || '', letters = (ref.match(/^[A-Z]+/) || [''])[0];
-          const col = letters ? [...letters].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0) - 1 : out.length;
-          const t = c.getAttribute('t'), v = c.getElementsByTagName('v')[0];
-          let val = t === 's' ? shared[+(v && v.textContent)] || '' : t === 'inlineStr' ? [...c.getElementsByTagName('t')].map((x) => x.textContent).join('') : v ? v.textContent : '';
-          out[col] = { val, num: !t || t === 'n' ? Number(val) : NaN };
-        }
-        grid.push(out);
-      }
-      return grid;
-    }
     // Excel day number -> '2026-10-25' and/or '14:30'.
     const xlDate = (n) => { const d = new Date(Math.round((n - 25569) * 864e5)); return d.toISOString().slice(0, 10); };
     const xlTime = (n) => { const m = Math.round((n % 1) * 1440) % 1440; return `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`; };
@@ -5440,6 +5453,7 @@
           <div class="tiles" style="margin-bottom:16px">
             <div class="tile"><span class="label">Customers with email</span><b>${d.audience.all}</b></div>
             <div class="tile"><span class="label">Booked in the last 12 months</span><b>${d.audience.recent}</b></div>
+            <div class="tile"><span class="label">Not booked in 90 days</span><b>${d.audience.lapsed}</b></div>
             <div class="tile"><span class="label">Unsubscribed</span><b>${d.audience.unsubscribed}</b></div>
           </div>
           <form class="panel stack" id="mk-addr" style="margin-bottom:16px;gap:8px">
@@ -5461,15 +5475,16 @@
         $$('[data-edit]', v).forEach((b) => { b.onclick = () => editor(d, d.campaigns.find((k) => k.id === b.dataset.edit)); });
         $$('[data-del]', v).forEach((b) => { b.onclick = async () => { try { await api('marketing.remove', { id: b.dataset.del }); toast('Draft deleted.'); refresh(); } catch (err) { toast(err.message, true); } }; });
         $$('[data-stop]', v).forEach((b) => { b.onclick = async () => { try { await api('marketing.remove', { id: b.dataset.stop }); toast('Stopped. No more emails go out for this campaign.'); refresh(); } catch (err) { toast(err.message, true); } }; });
+        if (pendingMk) { const aud = pendingMk.audience; pendingMk = null; editor(d, { seasonKey: 'custom', name: aud === 'lapsed' ? 'We miss you' : `Email to ${aud.slice(4)} customers`, subject: aud === 'lapsed' ? `We miss you at ${session.company.name}` : `News from ${session.company.name}`, body: aud === 'lapsed' ? `Hi {first},\n\nIt has been a while since your last ride with us. We would love to drive you again.\n\nBook your next ride online or call us at {phone}.\n\n${session.company.name}` : `Hi {first},\n\n\n\n${session.company.name}`, audience: aud }); }
         if (done.some((x) => x.status === 'sending')) setTimeout(() => { if (document.body.contains(v) && $('#mk-addr', v)) refresh(); }, 15000);
       }
       function editor(d, c) {
         let cid = c.id || null;
-        const count = (a) => (a === '12m' ? d.audience.recent : d.audience.all);
+
         const m = openModal({ title: c.name, wide: true, body: `<form id="mk-form" class="stack" novalidate>
             <label class="field"><span>Subject</span><input name="subject" maxlength="120" value="${esc(c.subject)}"></label>
             <label class="field"><span>Email text</span><textarea name="body" rows="12">${esc(c.body)}</textarea><span class="hint">{first} becomes the customer's first name. {company} becomes your company name. A "Book a ride" button, your address and the unsubscribe link are added for you.</span></label>
-            <label class="field"><span>Send to</span><select name="audience"><option value="all" ${c.audience !== '12m' ? 'selected' : ''}>All customers with an email (${d.audience.all})</option><option value="12m" ${c.audience === '12m' ? 'selected' : ''}>Customers who booked in the last 12 months (${d.audience.recent})</option></select></label>
+            <label class="field"><span>Send to</span><select name="audience">${[['all', `All customers with an email (${d.audience.all})`], ['12m', `Customers who booked in the last 12 months (${d.audience.recent})`], ['lapsed', `Customers not booked in 90 days (${d.audience.lapsed})`], ...(d.tags || []).map((t) => ['tag:' + t.tag, `Customers tagged ${t.tag} (${t.count})`])].map(([k, l]) => `<option value="${esc(k)}" ${(c.audience || 'all') === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
             <div id="mk-err"></div></form>`,
           footer: `<button class="btn" type="button" id="mk-save">Save draft</button><button class="btn" type="button" id="mk-test">Send a test to me</button><button class="btn primary" type="button" id="mk-send">Send to customers</button>` });
         const save = async () => { const f = formData($('#mk-form', m)); const r = await api('marketing.save', { ...f, id: cid, seasonKey: c.seasonKey, name: c.name }); cid = r.id; return r; };
@@ -6043,17 +6058,6 @@
       const q = (v) => { const s2 = v == null ? '' : String(v); return /[",\n]/.test(s2) ? '"' + s2.replace(/"/g, '""') + '"' : s2; };
       return [cols.map((c) => c[1]).join(','), ...rows.map((row) => cols.map((c) => q(row[c[0]])).join(','))].join('\r\n');
     }
-    async function saveFile(name, text, type) {
-      // Inside the hosted demo the page can't download directly; ask the viewer through the host.
-      const dl = window.claude && window.claude.use ? await window.claude.use('downloads').catch(() => null) : null;
-      if (dl) {
-        try { await dl.save({ filename: name, data: text }); return true; } catch (e) { if (e && e.code === 'declined') return false; }
-      }
-      const url = URL.createObjectURL(new Blob([text], { type }));
-      const a = document.createElement('a'); a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 4000);
-      return true;
-    }
     async function drawReports(v) {
       current = { poll: false };
       const tz = session.company.timezone;
@@ -6334,15 +6338,33 @@
         const sv = $('#agf-save', m); if (sv) sv.onclick = (e) => busy(e.currentTarget, async () => { const f = formData($('#agf', m)); try { await api('dispatch.saveAgent', { id: a.id, ...f }); closeModal(); toast('Agent saved.'); redraw(); } catch (err) { showErr($('#agf-err', m), err); } });
       }; });
     }
+    let custF = { q: '', show: '' };
     async function customerList(v, redraw) {
       let list, accounts;
       try { [list, accounts] = await Promise.all([api('dispatch.customers'), api('dispatch.accounts')]); } catch (e) { return showErr(v, e); }
       list.sort((a, b) => (b.lastTrip || '').localeCompare(a.lastTrip || ''));
-      v.innerHTML = `<div class="pagehead"><div class="stack" style="gap:4px"><h1>Customers</h1><p class="muted">People who booked online, plus passengers added by phone with an email. Open one to give them an account discount.</p></div>
+      const today = new Date().toLocaleDateString('en-CA', { timeZone: TZ });
+      const isDue = (c) => c.followUpOn && c.followUpOn <= today;
+      const allTags = [...new Set(list.flatMap((c) => c.tags || []))].sort();
+      const dayOf = (x) => new Date(x + 'T12:00:00').toLocaleDateString([], { month: 'short', day: 'numeric' });
+      const showOk = (c) => !custF.show || (custF.show === 'due' ? isDue(c) : custF.show === 'lapsed' ? c.lapsed : (c.tags || []).includes(custF.show.slice(4)));
+      const q = custF.q.toLowerCase();
+      const shown = list.filter((c) => showOk(c) && (!q || [c.name, c.email, c.phone, c.account, (c.tags || []).join(' ')].join(' ').toLowerCase().includes(q)));
+      const chip = (key, label, n) => `<button type="button" data-show="${esc(key)}" aria-pressed="${custF.show === key}">${esc(label)}${n != null ? ` (${n})` : ''}</button>`;
+      const groupable = isAdmin && (custF.show === 'lapsed' || custF.show.startsWith('tag:'));
+      v.innerHTML = `<div class="pagehead"><div class="stack" style="gap:4px"><h1>Customers</h1><p class="muted">People who booked online, plus passengers added by phone with an email. Open one to see their trips, add notes and tags, or set a follow-up.</p></div>
           <div class="row"><button class="btn" type="button" id="cu-sendall">Email login to customers without one</button><a class="btn" href="#book.${esc(session.company.slug)}">Open your booking page</a></div></div>
-        <div class="tablewrap"><table><thead><tr><th>Name</th><th>Company account</th><th>Email</th><th>Phone</th><th>Online login</th><th class="r">Discount</th><th class="r">Trips</th><th class="r">Spent</th><th>Last trip</th><th></th></tr></thead><tbody>
-        ${list.map((c) => `<tr class="click" data-id="${c.id}"><td><b>${esc(c.name)}</b></td><td class="small">${esc(c.account)}</td><td class="mono small">${esc(c.email)}</td><td class="mono small">${esc(c.phone)}</td><td>${c.hasLogin ? '<span class="pill s-on_board">Yes</span>' : '<span class="pill off">No</span>'}</td><td class="r num">${c.discountPct ? c.discountPct + '%' : '—'}</td><td class="r num">${c.trips}</td><td class="r num">${money(c.spend)}</td><td class="small">${c.lastTrip ? esc(fmtDate(c.lastTrip)) : '—'}</td><td><button class="btn sm" type="button" data-delcust="${c.id}">Delete</button></td></tr>`).join('') || '<tr><td colspan="10" class="faint">No customers yet.</td></tr>'}
+        <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:8px"><input class="input" id="cu-q" placeholder="Search name, email, phone or tag" value="${esc(custF.q)}" style="flex:1;min-width:200px"></div>
+        <div class="subtabs" style="margin-bottom:12px">${chip('', 'All', list.length)}${chip('due', 'Follow up today', list.filter(isDue).length)}${chip('lapsed', 'Not booked in 90 days', list.filter((c) => c.lapsed).length)}${allTags.map((t) => chip('tag:' + t, t, list.filter((c) => (c.tags || []).includes(t)).length)).join('')}</div>
+        ${groupable ? `<div class="note spread" style="margin-bottom:12px"><span class="small">${custF.show === 'lapsed' ? 'Win them back: send these customers an email with a reason to book again.' : `Send an email to every customer tagged ${esc(custF.show.slice(4))}.`}</span><button class="btn sm primary" type="button" id="cu-mail">Email these customers</button></div>` : ''}
+        <div class="tablewrap"><table><thead><tr><th>Name</th><th>Tags</th><th>Company account</th><th>Email</th><th>Phone</th><th>Follow up</th><th class="r">Trips</th><th class="r">Spent</th><th>Last trip</th><th></th></tr></thead><tbody>
+        ${shown.map((c) => `<tr class="click" data-id="${c.id}"><td><b>${esc(c.name)}</b>${c.discountPct ? `<br><span class="small faint">${c.discountPct}% discount</span>` : ''}</td><td>${(c.tags || []).map((t) => `<span class="pill off">${esc(t)}</span>`).join(' ')}</td><td class="small">${esc(c.account)}</td><td class="mono small">${esc(c.email)}</td><td class="mono small">${esc(c.phone)}</td>
+          <td class="small">${c.followUpOn ? `<b class="${isDue(c) ? 'bad' : ''}">${esc(dayOf(c.followUpOn))}</b>${c.followUpNote ? `<br><span class="muted">${esc(c.followUpNote)}</span>` : ''}` : ''}</td><td class="r num">${c.trips}</td><td class="r num">${money(c.spend)}</td><td class="small">${c.lastTrip ? esc(fmtDate(c.lastTrip)) : '—'}</td><td><button class="btn sm" type="button" data-delcust="${c.id}">Delete</button></td></tr>`).join('') || `<tr><td colspan="10" class="faint">${list.length ? 'No customer matches.' : 'No customers yet.'}</td></tr>`}
         </tbody></table></div>`;
+      const qi = $('#cu-q', v);
+      qi.oninput = () => { custF.q = qi.value; const pos = qi.selectionStart; customerList(v, redraw).then(() => { const n = $('#cu-q', v); if (n) { n.focus(); n.setSelectionRange(pos, pos); } }); };
+      $$('[data-show]', v).forEach((b) => { b.onclick = () => { custF.show = b.dataset.show; customerList(v, redraw); }; });
+      const cm = $('#cu-mail', v); if (cm) cm.onclick = () => { pendingMk = { audience: custF.show }; go2('marketing'); };
       // Without email switched on, show the links so the office can send them.
       const custLoginDone = (r) => {
         if (!r.sent.length) return toast('Everyone with an email already has a login.');
@@ -6368,16 +6390,40 @@
       $$('tr[data-id]', v).forEach((r) => { r.onclick = () => {
         const c = list.find((x) => x.id === r.dataset.id);
         const m = openModal({
-          title: c.name,
+          title: c.name, wide: true,
           body: `<form id="cf" class="stack" novalidate>
+            <div class="grid2"><label class="field"><span>Tags</span><input id="cf-tags" name="tags" value="${esc((c.tags || []).join(', '))}" placeholder="VIP, Wedding, Corporate"><span class="hint">Separate with commas.${allTags.length ? ` Add: ${allTags.map((t) => `<button class="linkbtn" type="button" data-addtag="${esc(t)}">${esc(t)}</button>`).join(' · ')}` : ''}</span></label>
+              <label class="field"><span>Phone</span><input id="cf-phone" name="phone" value="${esc(c.phone)}"></label></div>
+            <div class="grid2"><label class="field"><span>Follow up on</span><input id="cf-fu" name="followUpOn" type="date" value="${esc(c.followUpOn || '')}"></label>
+              <label class="field"><span>What to do then</span><input id="cf-fun" name="followUpNote" maxlength="200" value="${esc(c.followUpNote || '')}" placeholder="Ask about their New Year's party"></label></div>
             <div class="grid2"><label class="field"><span>Books for company account</span><select id="cf-acct" name="accountId"><option value="">None</option>${accounts.map((a) => `<option value="${a.id}" ${c.accountId === a.id ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></label>
               <label class="field"><span>Account discount (%)</span><input id="cf-disc" name="discountPct" type="number" min="0" max="50" step="0.5" value="${c.discountPct}"><span class="hint">Taken off every new booking for this customer.</span></label></div>
-            <label class="field"><span>Phone</span><input id="cf-phone" name="phone" value="${esc(c.phone)}"></label>
-            <label class="field"><span>Notes</span><textarea id="cf-notes" name="notes">${esc(c.notes)}</textarea></label>
-            <div id="cf-err"></div></form>`,
-          footer: `<button class="btn danger" type="button" id="cf-del">Delete</button>${c.email ? `<button class="btn" type="button" id="cf-login">${c.hasLogin ? 'Resend login email' : 'Send login email'}</button>` : ''}<span class="grow"></span><button class="btn" type="button" data-close>Cancel</button><button class="btn primary" type="button" id="cf-save">Save</button>`,
+            <label class="field"><span>Notes for drivers and office</span><textarea id="cf-notes" name="notes" rows="2">${esc(c.notes)}</textarea></label>
+            <div id="cf-err"></div></form>
+            <section class="stack" style="margin-top:18px;gap:8px"><h3 style="margin:0">History</h3>
+              <div class="row" style="gap:8px;align-items:flex-start;flex-wrap:wrap"><select class="input" id="cn-kind" style="width:auto">${[['call', 'Call'], ['note', 'Note'], ['email', 'Email'], ['text', 'Text'], ['meeting', 'Meeting']].map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select>
+                <textarea class="input" id="cn-text" rows="2" placeholder="e.g. Called about the wedding in June, wants 2 SUVs" style="flex:1;min-width:220px"></textarea><button class="btn" type="button" id="cn-add">Add</button></div>
+              <ul class="stack" id="cf-hist" style="list-style:none;margin:0;padding:0;gap:0"><li class="faint small">Loading…</li></ul></section>`,
+          footer: `<button class="btn danger" type="button" id="cf-del">Delete</button>${c.email ? `<button class="btn" type="button" id="cf-login">${c.hasLogin ? 'Resend login email' : 'Send login email'}</button>` : ''}${c.followUpOn ? '<button class="btn" type="button" id="cf-done">Follow-up done</button>' : ''}<span class="grow"></span><button class="btn" type="button" data-close>Cancel</button><button class="btn primary" type="button" id="cf-save">Save</button>`,
         });
         $('[data-close]', m).onclick = closeModal;
+        $$('[data-addtag]', m).forEach((b) => { b.onclick = () => { const inp = $('#cf-tags', m); const cur = inp.value.split(',').map((x) => x.trim()).filter(Boolean); if (!cur.some((x) => x.toLowerCase() === b.dataset.addtag.toLowerCase())) cur.push(b.dataset.addtag); inp.value = cur.join(', '); }; });
+        const KL = { note: 'Note', call: 'Call', email: 'Email', text: 'Text', meeting: 'Meeting' };
+        const ST = (st) => C.STATUS_LABELS[st] || st.replace(/_/g, ' ');
+        let notes = [], hist = { trips: [], messages: [] };
+        const drawHist = () => {
+          const items = [
+            ...notes.map((n) => ({ at: n.at, html: `<span class="pill s-confirmed">${KL[n.kind] || 'Note'}</span> <span class="muted">${esc(n.by || '')}</span> <button class="linkbtn small" type="button" data-rmnote="${n.id}">Remove</button><div style="white-space:pre-wrap">${esc(n.text)}</div>` })),
+            ...hist.trips.map((t) => ({ at: t.at, html: `<span class="pill ${t.status === 'cancelled' ? 'off' : 's-on_board'}">Trip</span> <button class="linkbtn" type="button" data-htrip="${t.id}">${esc(t.ref)}</button> · ${esc(ST(t.status))} · ${money(t.total)}<div class="muted">${esc(t.pickup)} to ${esc(t.dropoff || '')}</div>` })),
+            ...hist.messages.map((x) => ({ at: x.at, html: `<span class="pill off">${x.channel === 'sms' ? 'Text' : x.channel === 'call' ? 'Call' : 'Email'}</span> <span class="muted">${esc(x.ref || '')}</span><div class="muted">${esc(x.subject || x.text).slice(0, 160)}</div>` })),
+          ].sort((a, b) => String(b.at).localeCompare(String(a.at)));
+          $('#cf-hist', m).innerHTML = items.length ? items.slice(0, 120).map((x) => `<li class="small stack" style="gap:2px;padding:8px 0;border-top:1px solid var(--line)"><span class="faint">${esc(fmtDT(x.at))}</span><div>${x.html}</div></li>`).join('') : '<li class="faint small">No trips, notes or messages yet.</li>';
+          $$('[data-rmnote]', m).forEach((b) => { b.onclick = async () => { if (!confirm('Remove this note?')) return; try { notes = await api('dispatch.customerNote', { id: c.id, noteId: b.dataset.rmnote, remove: true }); drawHist(); } catch (err) { toast(err.message, true); } }; });
+          $$('[data-htrip]', m).forEach((b) => { b.onclick = () => { closeModal(); tripModal(b.dataset.htrip); }; });
+        };
+        api('dispatch.customerHistory', { id: c.id }).then((h) => { notes = h.notes; hist = h; drawHist(); }).catch((err) => { $('#cf-hist', m).innerHTML = `<li class="small err">${esc(err.message)}</li>`; });
+        $('#cn-add', m).onclick = (e) => busy(e.currentTarget, async () => { try { notes = await api('dispatch.customerNote', { id: c.id, kind: $('#cn-kind', m).value, text: $('#cn-text', m).value }); $('#cn-text', m).value = ''; drawHist(); toast('Added.'); } catch (err) { toast(err.message, true); } });
+        const dn = $('#cf-done', m); if (dn) dn.onclick = (e) => busy(e.currentTarget, async () => { try { await api('dispatch.followUpDone', { id: c.id }); closeModal(); toast('Follow-up done.'); redraw(); } catch (err) { showErr($('#cf-err', m), err); } });
         $('#cf-del', m).onclick = async () => { if (await delCust(c)) closeModal(); };
         const cl = $('#cf-login', m);
         if (cl) cl.onclick = () => busy(cl, async () => { try { custLoginDone(await api('dispatch.sendCustomerLogin', { id: c.id })); } catch (err) { showErr($('#cf-err', m), err); } });
@@ -6942,9 +6988,163 @@
   function viewOwner() {
     let tab = 'companies';
     const draw = () => {
-      const v = shell({ tabs: [{ key: 'companies', label: 'Companies' }, { key: 'contacts', label: 'Company list' }, { key: 'national', label: 'Nationwide booking' }, { key: 'billing', label: 'Billing' }, { key: 'connections', label: 'Connections' }], active: tab, onTab: (t) => { tab = t; draw(); } });
-      ({ companies: drawCompanies, contacts: drawContacts, national: drawNational, billing: drawBilling, connections: drawConnections })[tab](v);
+      const v = shell({ tabs: [{ key: 'companies', label: 'Companies' }, { key: 'sales', label: 'Sales' }, { key: 'contacts', label: 'Company list' }, { key: 'national', label: 'Nationwide booking' }, { key: 'billing', label: 'Billing' }, { key: 'connections', label: 'Connections' }], active: tab, onTab: (t) => { tab = t; draw(); } });
+      ({ companies: drawCompanies, sales: drawSales, contacts: drawContacts, national: drawNational, billing: drawBilling, connections: drawConnections })[tab](v);
     };
+    // Sales CRM: the limo companies LimoRelay is pitching. Goal: 2 per US city.
+    const STAGE_LABEL = { new: 'New', contacted: 'Contacted', demo: 'Demo', signed: 'Signed', lost: 'Lost' };
+    const STAGE_PILL = { new: 's-assigned', contacted: 's-confirmed', demo: 'unpaid', signed: 's-on_board', lost: 'off' };
+    const ACT_LABEL = { note: 'Note', call: 'Call', email: 'Email', text: 'Text', meeting: 'Meeting', stage: 'Stage' };
+    let salesView = 'list', salesF = { q: '', stage: '', city: '', due: false };
+    async function drawSales(v) {
+      current = { poll: false };
+      let d;
+      try { d = await api('owner.crm'); } catch (e) { return showErr(v, e); }
+      const today = d.today;
+      const count = (st) => d.prospects.filter((p) => p.stage === st).length;
+      const isDue = (p) => p.followUpOn && p.followUpOn <= today && !['signed', 'lost'].includes(p.stage);
+      const cityList = [...new Set(d.prospects.map((p) => p.city).filter(Boolean))].sort();
+      const dayOf = (s) => new Date(s + 'T12:00:00').toLocaleDateString([], { month: 'short', day: 'numeric' });
+      const met = d.cities.filter((c) => c.signed >= d.goal).length;
+      v.innerHTML = `<div class="pagehead"><div class="stack" style="gap:4px"><h1>Sales</h1><p class="muted">Limo companies you are talking to. Goal: ${d.goal} member companies in every city.</p></div>
+          <div class="row"><button class="btn primary" type="button" id="sl-add">Add company</button><button class="btn" type="button" id="sl-imp">Import spreadsheet</button><button class="btn" type="button" id="sl-csv">Download CSV</button></div></div>
+        <div class="tiles" style="margin-bottom:12px">
+          <div class="tile"><span class="label">Follow up today</span><b class="${d.due ? 'bad' : ''}">${d.due}</b></div>
+          ${d.stages.map((st) => `<div class="tile"><span class="label">${STAGE_LABEL[st]}</span><b>${count(st)}</b></div>`).join('')}
+          <div class="tile"><span class="label">Cities at goal</span><b>${met} of ${d.cities.length}</b></div></div>
+        <label class="switch" style="margin-bottom:14px"><input type="checkbox" id="sl-digest" ${d.digest ? 'checked' : ''}><span>Email me each morning (8 AM Pacific) with the companies to follow up with that day</span></label>
+        <div class="subtabs"><button type="button" data-sv="list" aria-pressed="${salesView === 'list'}">Companies</button><button type="button" data-sv="cities" aria-pressed="${salesView === 'cities'}">Cities</button></div>
+        <div id="sl-body"></div>`;
+      const body = $('#sl-body', v);
+      const drawList = () => {
+        const q = salesF.q.toLowerCase();
+        const rows = d.prospects.filter((p) => (!salesF.stage || p.stage === salesF.stage) && (!salesF.city || p.city === salesF.city) && (!salesF.due || isDue(p))
+          && (!q || [p.company, p.contact, p.email, p.phone, p.city].join(' ').toLowerCase().includes(q)))
+          .sort((a, b) => (isDue(b) - isDue(a)) || String(a.followUpOn || '9').localeCompare(String(b.followUpOn || '9')) || String(b.lastAt).localeCompare(String(a.lastAt)));
+        body.innerHTML = `<div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:12px">
+            <input class="input" id="sl-q" placeholder="Search name, city, email, phone" value="${esc(salesF.q)}" style="flex:1;min-width:200px">
+            <select class="input" id="sl-st" style="width:auto"><option value="">All stages</option>${d.stages.map((st) => `<option value="${st}" ${salesF.stage === st ? 'selected' : ''}>${STAGE_LABEL[st]}</option>`).join('')}</select>
+            <select class="input" id="sl-city" style="width:auto"><option value="">All cities</option>${cityList.map((c) => `<option ${salesF.city === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
+            <label class="row small" style="gap:6px"><input type="checkbox" id="sl-due" ${salesF.due ? 'checked' : ''}> Follow up today</label></div>
+          <div class="tablewrap"><table><thead><tr><th>Company</th><th>City</th><th>Stage</th><th>Follow up</th><th>Phone</th><th>Last activity</th></tr></thead><tbody>
+          ${rows.map((p) => `<tr class="click" data-pid="${p.id}"><td data-label="Company"><b>${esc(p.company)}</b>${p.contact ? `<br><span class="small muted">${esc(p.contact)}</span>` : ''}</td><td class="small">${esc(p.city) || '<span class="faint">None</span>'}</td>
+            <td><span class="pill ${STAGE_PILL[p.stage]}">${STAGE_LABEL[p.stage]}</span></td>
+            <td class="small">${p.followUpOn && !['signed', 'lost'].includes(p.stage) ? `<span class="${isDue(p) ? 'bad' : ''}"><b>${esc(dayOf(p.followUpOn))}</b></span>${p.followUpNote ? `<br><span class="muted">${esc(p.followUpNote)}</span>` : ''}` : '<span class="faint">None</span>'}</td>
+            <td class="nowrap small">${p.phone ? `<a href="tel:${esc(p.phone.replace(/[^\d+]/g, ''))}" data-stop>${esc(fmtPhone(p.phone))}</a>` : ''}</td>
+            <td class="small">${esc(fmtDate(p.lastAt))}</td></tr>`).join('') || `<tr><td colspan="6" class="faint">${d.prospects.length ? 'No company matches.' : 'No companies yet. Press Add company or Import spreadsheet.'}</td></tr>`}
+          </tbody></table></div>`;
+        const q2 = $('#sl-q', body);
+        q2.oninput = () => { salesF.q = q2.value; const pos = q2.selectionStart; drawList(); const n = $('#sl-q', body); n.focus(); n.setSelectionRange(pos, pos); };
+        $('#sl-st', body).onchange = (e) => { salesF.stage = e.target.value; drawList(); };
+        $('#sl-city', body).onchange = (e) => { salesF.city = e.target.value; drawList(); };
+        $('#sl-due', body).onchange = (e) => { salesF.due = e.target.checked; drawList(); };
+        $$('[data-stop]', body).forEach((a) => { a.onclick = (e) => e.stopPropagation(); });
+        $$('tr[data-pid]', body).forEach((r) => { r.onclick = () => prospectModal(d.prospects.find((p) => p.id === r.dataset.pid)); });
+      };
+      const drawCities = () => {
+        body.innerHTML = `<p class="small muted" style="margin:0 0 10px">Member companies count from the city they signed up with. Open a city to see its companies.</p>
+          <div class="tablewrap"><table><thead><tr><th>City</th><th>Member companies</th><th>Goal</th><th class="r">Still talking to</th></tr></thead><tbody>
+          ${d.cities.map((c) => `<tr class="click" data-city="${esc(c.city)}"><td><b>${esc(c.city)}</b></td><td class="small">${c.members.map(esc).join(', ') || '<span class="faint">None yet</span>'}</td>
+            <td>${c.signed >= d.goal ? '<span class="pill s-on_board">Goal met</span>' : `<span class="pill unpaid">Need ${d.goal - c.signed} more</span>`}</td><td class="r num">${c.open}</td></tr>`).join('') || '<tr><td colspan="4" class="faint">No cities yet.</td></tr>'}
+          </tbody></table></div>`;
+        $$('tr[data-city]', body).forEach((r) => { r.onclick = () => { salesF = { q: '', stage: '', city: cityList.find((c) => c.toLowerCase().split(',')[0] === r.dataset.city.toLowerCase().split(',')[0]) || '', due: false }; salesView = 'list'; drawSales(v); }; });
+      };
+      (salesView === 'cities' ? drawCities : drawList)();
+      $$('[data-sv]', v).forEach((b) => { b.onclick = () => { salesView = b.dataset.sv; drawSales(v); }; });
+      $('#sl-digest', v).onchange = async (e) => { try { await api('owner.crmSettings', { digest: e.target.checked }); toast(e.target.checked ? 'Morning email on.' : 'Morning email off.'); } catch (err) { toast(err.message, true); } };
+      $('#sl-add', v).onclick = () => prospectModal(null);
+      $('#sl-imp', v).onclick = () => importProspects();
+      $('#sl-csv', v).onclick = () => {
+        const q = (x) => { x = x == null ? '' : String(x); return /[",\r\n]/.test(x) ? `"${x.replace(/"/g, '""')}"` : x; };
+        const rows = [['Company', 'Contact', 'Email', 'Phone', 'City', 'Fleet', 'Website', 'Stage', 'Follow up', 'Follow-up note', 'Source', 'Added'], ...d.prospects.map((p) => [p.company, p.contact, p.email, fmtPhone(p.phone), p.city, p.fleet, p.website, STAGE_LABEL[p.stage], p.followUpOn, p.followUpNote, p.source, (p.createdAt || '').slice(0, 10)])];
+        saveFile('limorelay-sales.csv', rows.map((r) => r.map(q).join(',')).join('\r\n'), 'text/csv');
+      };
+      const addDays = (n) => { const x = new Date(today + 'T12:00:00'); x.setDate(x.getDate() + n); return x.toISOString().slice(0, 10); };
+      function prospectModal(p) {
+        const isNew = !p; p = p || { company: '', contact: '', email: '', phone: '', city: salesF.city || '', fleet: '', website: '', stage: 'new', followUpOn: '', followUpNote: '', activity: [] };
+        const actHtml = (list) => list.length ? list.map((x) => `<li class="stack" style="gap:2px;padding:8px 0;border-top:1px solid var(--line)"><div class="spread small"><span><span class="pill ${x.kind === 'stage' ? 'off' : 's-confirmed'}">${ACT_LABEL[x.kind] || 'Note'}</span> <span class="muted">${esc(fmtDT(x.at))} · ${esc(x.by || '')}</span></span>${x.kind === 'stage' ? '' : `<button class="linkbtn small" type="button" data-rmact="${x.id}">Remove</button>`}</div><div class="small" style="white-space:pre-wrap">${esc(x.text)}</div></li>`).join('') : '<li class="faint small">Nothing logged yet.</li>';
+        const m = openModal({ title: isNew ? 'Add company' : p.company, wide: true, body: `<form id="pf" class="stack" novalidate>
+            <div class="grid2"><label class="field"><span>Company name</span><input name="company" value="${esc(p.company)}" maxlength="100"></label>
+              <label class="field"><span>Contact person</span><input name="contact" value="${esc(p.contact)}" maxlength="80"></label></div>
+            <div class="grid2"><label class="field"><span>Email</span><input name="email" type="email" value="${esc(p.email)}"></label>
+              <label class="field"><span>Phone</span><input name="phone" type="tel" value="${esc(p.phone)}"></label></div>
+            <div class="grid2"><label class="field"><span>City</span><input name="city" value="${esc(p.city)}" placeholder="Portland, OR"></label>
+              <label class="field"><span>Fleet size</span><input name="fleet" value="${esc(p.fleet)}" placeholder="12 cars"></label></div>
+            <div class="grid2"><label class="field"><span>Website</span><input name="website" value="${esc(p.website)}" placeholder="example.com"></label>
+              <label class="field"><span>Stage</span><select name="stage">${d.stages.map((st) => `<option value="${st}" ${p.stage === st ? 'selected' : ''}>${STAGE_LABEL[st]}</option>`).join('')}</select></label></div>
+            <div class="grid2"><label class="field"><span>Follow up on</span><input name="followUpOn" type="date" value="${esc(p.followUpOn)}"><span class="hint">${[['Tomorrow', 1], ['In 3 days', 3], ['Next week', 7]].map(([l, n]) => `<button class="linkbtn" type="button" data-fu="${n}">${l}</button>`).join(' · ')} · <button class="linkbtn" type="button" data-fu="0">None</button></span></label>
+              <label class="field"><span>What to do then</span><input name="followUpNote" value="${esc(p.followUpNote)}" maxlength="200" placeholder="Call about a demo"></label></div>
+            ${isNew ? '<label class="field"><span>Notes</span><textarea name="note" rows="3"></textarea></label>' : ''}
+            <div id="pf-err"></div></form>
+          ${isNew ? '' : `<section class="stack" style="margin-top:18px;gap:8px"><div class="spread"><h3 style="margin:0">Activity</h3>${p.website ? `<a class="small" href="${esc(/^https?:/.test(p.website) ? p.website : 'https://' + p.website)}" target="_blank" rel="noopener">Open website</a>` : ''}</div>
+            <div class="row" style="gap:8px;align-items:flex-start;flex-wrap:wrap"><select class="input" id="pa-kind" style="width:auto">${['call', 'note', 'email', 'text', 'meeting'].map((k) => `<option value="${k}">${ACT_LABEL[k]}</option>`).join('')}</select>
+              <textarea class="input" id="pa-text" rows="2" placeholder="What happened? e.g. Spoke to the owner, wants a demo Friday" style="flex:1;min-width:220px"></textarea><button class="btn" type="button" id="pa-add">Add</button></div>
+            <p class="small faint" style="margin:0">Added ${esc(fmtDate(p.createdAt))} · ${esc(p.source || '')}</p>
+            <ul class="stack" id="pa-list" style="list-style:none;margin:0;padding:0;gap:0">${actHtml(p.activity)}</ul></section>`}`,
+          footer: `${isNew ? '' : '<button class="btn danger" type="button" id="pf-del">Delete</button>'}${!isNew && p.email ? '<button class="btn" type="button" id="pf-mail">Send email</button>' : ''}<span class="grow"></span><button class="btn" type="button" data-close>Close</button><button class="btn primary" type="button" id="pf-save">Save</button>` });
+        $('[data-close]', m).onclick = closeModal;
+        const form = $('#pf', m);
+        $$('[data-fu]', m).forEach((b) => { b.onclick = () => { form.followUpOn.value = +b.dataset.fu ? addDays(+b.dataset.fu) : ''; if (!+b.dataset.fu) form.followUpNote.value = ''; }; });
+        $('#pf-save', m).onclick = (e) => busy(e.currentTarget, async () => {
+          try { await api('owner.saveProspect', { ...formData(form), id: p.id }); closeModal(); toast(isNew ? 'Company added.' : 'Saved.'); drawSales(v); } catch (err) { showErr($('#pf-err', m), err); }
+        });
+        if (isNew) return;
+        const wire = () => $$('[data-rmact]', m).forEach((b) => { b.onclick = async () => { if (!confirm('Remove this note?')) return; try { p = await api('owner.prospectNote', { id: p.id, noteId: b.dataset.rmact, remove: true }); $('#pa-list', m).innerHTML = actHtml(p.activity); wire(); } catch (err) { toast(err.message, true); } }; });
+        wire();
+        $('#pa-add', m).onclick = (e) => busy(e.currentTarget, async () => {
+          try { p = await api('owner.prospectNote', { id: p.id, kind: $('#pa-kind', m).value, text: $('#pa-text', m).value }); $('#pa-text', m).value = ''; $('#pa-list', m).innerHTML = actHtml(p.activity); wire(); form.stage.value = p.stage; toast('Added.'); drawSales(v); }
+          catch (err) { toast(err.message, true); }
+        });
+        $('#pf-del', m).onclick = async () => { if (!confirm(`Delete ${p.company} from your sales list?`)) return; try { await api('owner.deleteProspect', { id: p.id }); closeModal(); toast('Deleted.'); drawSales(v); } catch (err) { toast(err.message, true); } };
+        const mb = $('#pf-mail', m); if (mb) mb.onclick = () => emailModal(p);
+      }
+      function emailModal(p) {
+        const first = String(p.contact || '').trim().split(/\s+/)[0];
+        const me = session.user;
+        const text = `Hi ${first || 'there'},\n\nI run LimoRelay (limorelay.com). It is free booking and dispatch software for limo companies: your own online booking page, a dispatch board, a driver app, and a network to share rides with other companies.\n\nThere is no monthly fee. You only pay 5 cents for each text you send.\n\nCan I show you how it works in 15 minutes this week?\n\n${me.name}\nLimoRelay${me.phone ? '\n' + fmtPhone(me.phone) : ''}`;
+        const m = openModal({ title: `Email ${p.company}`, wide: true, body: `<form id="pm" class="stack" novalidate>
+            <p class="small muted" style="margin:0">To ${esc(p.email)}. Sent from LimoRelay. Replies go to ${esc(me.email)}.</p>
+            <label class="field"><span>Subject</span><input name="subject" maxlength="120" value="${esc(`Free booking and dispatch software for ${p.company}`)}"></label>
+            <label class="field"><span>Email text</span><textarea name="body" rows="12">${esc(text)}</textarea></label>
+            <label class="row small" style="gap:6px"><input type="checkbox" id="pm-fu" checked> Remind me to follow up in 3 days</label>
+            <div id="pm-err"></div></form>`,
+          footer: '<span class="grow"></span><button class="btn" type="button" data-close>Cancel</button><button class="btn primary" type="button" id="pm-send">Send email</button>' });
+        $('[data-close]', m).onclick = closeModal;
+        $('#pm-send', m).onclick = (e) => busy(e.currentTarget, async () => {
+          try { await api('owner.prospectEmail', { ...formData($('#pm', m)), id: p.id, ...($('#pm-fu', m).checked ? { followUpOn: addDays(3), followUpNote: 'Check for a reply to my email' } : {}) }); closeModal(); toast(`Email sent to ${p.email}.`); drawSales(v); }
+          catch (err) { showErr($('#pm-err', m), err); }
+        });
+      }
+      function importProspects() {
+        const ALIAS = { company: 'company', companyname: 'company', business: 'company', businessname: 'company', name: 'company', operator: 'company',
+          contact: 'contact', contactname: 'contact', owner: 'contact', person: 'contact', firstname: 'contact', email: 'email', emailaddress: 'email', mail: 'email',
+          phone: 'phone', phonenumber: 'phone', mobile: 'phone', cell: 'phone', telephone: 'phone', tel: 'phone', city: 'city', location: 'city', market: 'city', state: 'state', st: 'state',
+          fleet: 'fleet', fleetsize: 'fleet', vehicles: 'fleet', cars: 'fleet', website: 'website', web: 'website', url: 'website', site: 'website', stage: 'stage', status: 'stage', notes: 'note', note: 'note', comments: 'note', source: 'source' };
+        let rows = [];
+        const m = openModal({ title: 'Import companies', body: `<div class="stack"><p class="small muted">Choose an Excel (.xlsx) or CSV file with one company per row and a header row. We read columns named Company, Contact, Email, Phone, City, State, Fleet, Website, Stage and Notes. Companies already in your list are skipped.</p>
+            <div class="row"><label class="btn sm primary"><input type="file" id="ip-file" accept=".xlsx,.csv,.txt,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>Choose Excel or CSV file</label><span class="small faint" id="ip-name"></span></div>
+            <div id="ip-out"></div></div>`, footer: '<span class="grow"></span><button class="btn" type="button" data-close>Cancel</button><button class="btn primary" type="button" id="ip-go" disabled>Add companies</button>' });
+        $('[data-close]', m).onclick = closeModal;
+        $('#ip-file', m).onchange = async (e) => {
+          const f = e.target.files[0]; if (!f) return;
+          $('#ip-name', m).textContent = f.name; const out = $('#ip-out', m); out.innerHTML = '';
+          try {
+            const grid = /\.xlsx$/i.test(f.name) ? (await readXlsx(await f.arrayBuffer())).map((r) => [...r].map((c) => (c ? c.val : ''))) : parseCsv((await f.text()).replace(/^﻿/, ''));
+            const g = grid.filter((r) => r && r.some((x) => String(x || '').trim()));
+            if (g.length < 2) throw new Error('The file needs a header row and at least one company.');
+            const keys = g[0].map((h) => ALIAS[String(h || '').toLowerCase().replace(/[^a-z]/g, '')] || null);
+            if (!keys.includes('company')) throw new Error('Couldn\'t find the company name column. Name it "Company".');
+            rows = g.slice(1).map((r) => { const o = {}; keys.forEach((k, i) => { const val = String(r[i] == null ? '' : r[i]).trim(); if (k && val && !o[k]) o[k] = val; }); if (o.state) o.city = o.city ? `${o.city}, ${o.state}` : ''; delete o.state; return o; }).filter((o) => o.company);
+            out.innerHTML = `<div class="note">${rows.length} compan${rows.length === 1 ? 'y' : 'ies'} found. Columns used: ${keys.map((k, i) => k ? esc(g[0][i]) : null).filter(Boolean).join(', ')}.</div>`;
+            $('#ip-go', m).disabled = !rows.length;
+          } catch (err) { showErr(out, err); $('#ip-go', m).disabled = true; }
+        };
+        $('#ip-go', m).onclick = (e) => busy(e.currentTarget, async () => {
+          try { const r = await api('owner.importProspects', { rows }); closeModal(); toast(`${r.added} added${r.skipped ? `, ${r.skipped} skipped (already in your list or no name)` : ''}.`); drawSales(v); }
+          catch (err) { showErr($('#ip-out', m), err); }
+        });
+      }
+    }
     // A plain list of every company on LimoRelay: name, email, company phone.
     async function drawContacts(v) {
       current = { poll: false };
