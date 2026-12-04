@@ -891,6 +891,7 @@
       d.clientInvoices = d.clientInvoices || [];
       d.quotes = d.quotes || [];
       d.campaigns = d.campaigns || [];
+      d.opps = d.opps || [];
       d.incidents = d.incidents || [];
       d.timeEntries = d.timeEntries || [];
       d.vehiclePhotos = d.vehiclePhotos || {};
@@ -1989,6 +1990,7 @@
       log(t, 'confirmed', by);
       db.trips.push(t);
       checkFlight(t, false);
+      oppBooked(company, t);
       if (!quiet) notify(t, 'booked');
       return t;
     }
@@ -2166,6 +2168,9 @@
       const today = localParts(n.toISOString(), company.timezone).date;
       const due = db.users.filter((u) => u.companyId === company.id && u.role === 'customer' && u.followUpOn && u.followUpOn <= today);
       if (due.length) out.push({ level: 'warn', area: 'customers', text: due.length === 1 ? `Follow up with ${due[0].name} today${due[0].followUpNote ? ': ' + due[0].followUpNote : ''}.` : `${due.length} customers to follow up with today. Open Customers.` });
+      const fresh = (db.opps || []).filter((o) => o.companyId === company.id && o.source === 'Unfinished booking' && o.stage === 'new' && !o.hidden
+        && n.getTime() - new Date(o.updatedAt || o.createdAt).getTime() > 20 * 60e3 && n.getTime() - new Date(o.createdAt).getTime() < 2 * 86400e3);
+      if (fresh.length) out.push({ level: 'warn', area: 'leads', text: fresh.length === 1 ? `${fresh[0].name} started a booking online but did not finish. Call them: open Leads.` : `${fresh.length} people started a booking online but did not finish. Open Leads to call them.` });
       const unread = unreadTexts(company);
       if (unread) out.push({ level: 'warn', area: 'inbox', text: `${unread} unread text${unread === 1 ? '' : 's'} from passengers or drivers. Open Inbox to answer.` });
       for (const inv of db.clientInvoices) {
@@ -2525,23 +2530,41 @@
       if (ev.getTime() < today) ev = seasonDate(sn, now().getUTCFullYear() + 1);
       return { eventDate: ev.toISOString().slice(0, 10), sendOn: new Date(ev.getTime() - sn.lead * 86400e3).toISOString().slice(0, 10) };
     }
-    function mkAudience(c, filter) {
+    // The mobile a customer agreed to get texts on (the SMS box on a booking), unless they texted STOP.
+    function smsTo(c, u, consent) {
+      const t = (consent || smsConsent(c)).get(u.id);
+      return t && !(db.smsOptOut || {})[phoneKey(t)] ? t : '';
+    }
+    function smsConsent(c) {
+      const m = new Map();
+      for (const t of db.trips) if (t.companyId === c.id && t.customerId && t.smsOk === true && phoneKey(t.passengerPhone).length === 10) m.set(t.customerId, t.passengerPhone);
+      return m;
+    }
+    function mkAudience(c, filter, channel) {
+      if (channel === 'sms') {
+        const consent = smsConsent(c), seenP = new Set();
+        return mkAudience(c, filter, 'any').filter((u) => { const p = smsTo(c, u, consent); if (!p || seenP.has(phoneKey(p))) return false; seenP.add(phoneKey(p)); return true; });
+      }
       const cut = now().getTime() - 365 * 86400e3;
       const recent = new Set(db.trips.filter((t) => t.companyId === c.id && t.customerId && t.status !== 'cancelled' && new Date(t.pickupAt).getTime() >= cut).map((t) => t.customerId));
       const seen = new Set();
       const lapsed = filter === 'lapsed' ? lapsedIds(c) : null;
       const tag = /^tag:/.test(filter || '') ? String(filter).slice(4).toLowerCase() : '';
+      const list = /^list:/.test(filter || '') ? (c.savedLists || []).find((x) => x.id === String(filter).slice(5)) : null;
+      const inList = list ? listMatcher(c, list) : null;
       return db.users.filter((u) => {
         if (u.companyId !== c.id || u.role !== 'customer' || u.agent || u.active === false || u.noMarketing) return false;
         const e = String(u.email || '').toLowerCase();
-        if (!emailOk(e) || /\.demo$|@example\./.test(e) && !db.sample || seen.has(e)) return false;
+        if (channel !== 'any' && (!emailOk(e) || /\.demo$|@example\./.test(e) && !db.sample || seen.has(e))) return false;
         if (filter === '12m' && !recent.has(u.id)) return false;
         if (filter === 'lapsed' && !lapsed.has(u.id)) return false;
         if (tag && !(u.tags || []).some((x) => x.toLowerCase() === tag)) return false;
+        if (/^list:/.test(filter || '') && !(inList && inList(u))) return false;
         seen.add(e); return true;
       });
     }
     const mkAddress = (c) => str(c.marketing && c.marketing.address, 200);
+    const smsCampBody = (c, x, first) => `${c.name}: ${String(x.body || '').replace(/\{first\}/g, first).replace(/\{company\}/g, c.name).replace(/\{phone\}/g, c.phone || '').replace(/\{link\}/g, `${siteOf(c)}#book.${c.slug}`).replace(/\s+/g, ' ').trim()} Reply STOP to opt out.`;
     function mkBody(c, camp, u) {
       if (!u.mkToken) u.mkToken = randomId(10);
       const first = String(u.name || '').trim().split(/\s+/)[0] || 'there';
@@ -2549,7 +2572,7 @@
       const site = siteOf(c);
       return `${text.trim()}\n\nBook now link: ${site}#book.${c.slug}\n\nSender address: ${c.name}, ${mkAddress(c)}\nUnsubscribe link: ${site}#unsub.${u.mkToken}`;
     }
-    const campView = (x) => ({ id: x.id, seasonKey: x.seasonKey, name: x.name, subject: x.subject, body: x.body, audience: x.audience, status: x.status, total: x.total || 0, sent: x.sent || 0, left: (x.queue || []).length, createdAt: x.createdAt, sentAt: x.sentAt || null, by: x.by || '' });
+    const campView = (x) => ({ id: x.id, channel: x.channel || 'email', seasonKey: x.seasonKey, name: x.name, subject: x.subject, body: x.body, audience: x.audience, status: x.status, total: x.total || 0, sent: x.sent || 0, left: (x.queue || []).length, createdAt: x.createdAt, sentAt: x.sentAt || null, by: x.by || '' });
     // Sends a campaign a few emails at a time, so ride messages are never held up behind it.
     function marketingTick() {
       let changed = false;
@@ -2559,6 +2582,13 @@
         const batch = (x.queue || []).splice(0, 15); changed = true;
         for (const uid of batch) {
           const u = findUser(uid);
+          if (x.channel === 'sms') {
+            const to = c && u && !u.noMarketing && u.active !== false ? smsTo(c, u) : '';
+            if (!to) continue;
+            const first = String(u.name || '').trim().split(/\s+/)[0] || 'there';
+            db.messages.unshift({ id: id('msg'), companyId: c.id, at: now().toISOString(), recipient: to, channel: 'sms', kind: 'marketing', body: smsCampBody(c, x, first), campaignId: x.id });
+            x.sent = (x.sent || 0) + 1; continue;
+          }
           if (!c || !u || u.noMarketing || u.active === false || !emailOk(String(u.email || ''))) continue;
           db.messages.unshift({ id: id('msg'), companyId: c.id, at: now().toISOString(), recipient: u.email, channel: 'email', kind: 'marketing', subject: x.subject, body: mkBody(c, x, u), campaignId: x.id });
           x.sent = (x.sent || 0) + 1;
@@ -2818,6 +2848,33 @@
       return t;
     }
     // Ride-text sign-up from the public #sms.<slug> page: records consent for the number.
+    // "Send us a message" on the website widget: an Inbox message (answer by
+    // text if they agreed to texts, else by email) and a card on the Leads board.
+    def('public.webMessage', 'public', true, (ctx, a) => {
+      const c = companyBySlug(a.slug);
+      const name = str(a.name, 80), phone = str(a.phone, 30), email = str(a.email, 120).toLowerCase(), text = str(a.message, 1000);
+      if (name.length < 2) fail('Enter your name.');
+      if (phoneKey(phone).length !== 10 && !emailOk(email)) fail('Enter your mobile number or email so we can answer.');
+      if (email && !emailOk(email)) fail('Check the email address.');
+      if (text.length < 2) fail('Type your message.');
+      const hour = now().getTime() - 3600e3;
+      if (inboxOf().filter((x) => x.companyId === c.id && x.web && new Date(x.at).getTime() > hour).length >= 60) fail('Too many messages right now. Please call us.', 429);
+      const key = phoneKey(phone);
+      const smsOk = a.smsOk === true || a.smsOk === 'true';
+      const at = now().toISOString();
+      if (key.length === 10) {
+        db.smsConsent = db.smsConsent || {};
+        if (smsOk) db.smsConsent[`${c.id}:${key}`] = { at, name, via: 'website message' };
+        inboxOf().unshift({ id: id('sms'), companyId: c.id, key, phone, dir: 'in', web: true, body: `[Website message${email ? ', ' + email : ''}${smsOk ? '' : ', did not agree to texts: answer by email or call'}] ${name}: ${text}`, at, tripId: null, ref: '' });
+      }
+      db.opps = db.opps || [];
+      const o = { id: id('opp'), companyId: c.id, createdAt: at, updatedAt: at, source: 'Website message', stage: 'new', name, phone, email: emailOk(email) ? email : '', what: text.slice(0, 200), value: 0,
+        notes: [{ id: id('on'), at, by: name, kind: 'note', text }] };
+      { const src = cleanSrc(a.src); if (src) o.src = src; }
+      db.opps.push(o);
+      officeMail(c, null, 'web_message', `New message from your website.\n\nName: ${name}\n${phone ? `Mobile: ${phone}${smsOk ? ' (agreed to texts)' : ' (did not agree to texts)'}\n` : ''}${email ? `Email: ${email}\n` : ''}\n${text}\n\n${key.length === 10 ? 'Answer it in LimoRelay, Inbox.' : 'Answer by email.'} It is also on your Leads board.`);
+      return { ok: true };
+    });
     def('public.smsOptIn', 'public', true, (ctx, a) => {
       const c = companyBySlug(a.slug);
       const name = str(a.name, 80), key = phoneKey(a.phone);
@@ -3184,6 +3241,7 @@
       const reps = bookRepeats(ctx.company, a.booking || {}, plan, t, r, ctx.user, 'online', ctx.user.name);
       if (cash) for (const x of [t, r, lt, ...more, ...reps]) if (x) payCash(x);
       if (agent) agentBooked(ctx, [t, r, lt, ...more, ...reps].filter(Boolean), payByPassenger);
+      else { const src = cleanSrc(a.src); if (src) for (const x of [t, r, lt, ...more, ...reps]) if (x) x.src = src; }
       payStep(t); if (r) payStep(r); if (lt) payStep(lt); more.forEach(payStep); reps.forEach(payStep);
       // Remember how they like to ride for next time (an agent's clients differ).
       if (!agent) ctx.user.prefs = { ...b.prefs, signName: b.signName || (ctx.user.prefs && ctx.user.prefs.signName) || '' };
@@ -3504,6 +3562,8 @@
       return {
         address: mkAddress(c),
         tags: [...new Set(db.users.filter((u) => u.companyId === c.id && u.role === 'customer').flatMap((u) => u.tags || []))].sort().map((t) => ({ tag: t, count: mkAudience(c, 'tag:' + t).length })),
+        sms: { all: mkAudience(c, 'all', 'sms').length, recent: mkAudience(c, '12m', 'sms').length, lapsed: mkAudience(c, 'lapsed', 'sms').length, tags: Object.fromEntries([...new Set(db.users.filter((u) => u.companyId === c.id && u.role === 'customer').flatMap((u) => u.tags || []))].map((t) => [t, mkAudience(c, 'tag:' + t, 'sms').length])), price: textPlan().perText || 0.05 },
+        lists: (c.savedLists || []).map((l) => ({ id: l.id, name: l.name, count: mkAudience(c, 'list:' + l.id).length, sms: mkAudience(c, 'list:' + l.id, 'sms').length })),
         audience: { all: mkAudience(c, 'all').length, recent: mkAudience(c, '12m').length, lapsed: mkAudience(c, 'lapsed').length, unsubscribed: db.users.filter((u) => u.companyId === c.id && u.role === 'customer' && u.noMarketing).length },
         seasons: SEASONS.map((sn) => { const last = mine.filter((x) => x.seasonKey === sn.key && x.status !== 'draft').sort((a, b) => String(b.sentAt || b.createdAt).localeCompare(String(a.sentAt || a.createdAt)))[0]; return { key: sn.key, name: sn.name, subject: sn.subject, body: sn.body, ...seasonNext(sn), lastSent: last ? (last.sentAt || last.createdAt) : null }; }).sort((a, b) => a.sendOn.localeCompare(b.sendOn)),
         campaigns: mine.slice().sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt))).map(campView),
@@ -3516,21 +3576,27 @@
       return { address: addr };
     });
     def('marketing.save', ['admin'], true, (ctx, a) => {
-      const subject = str(a.subject, 120).replace(/\s+/g, ' '), body = String(a.body == null ? '' : a.body).replace(/\r/g, '').trim().slice(0, 4000);
-      if (subject.length < 4) fail('Enter the email subject.');
-      if (body.length < 20) fail('Write the email text.');
-      const audience = ['12m', 'lapsed'].includes(a.audience) ? a.audience : /^tag:.{1,24}$/.test(a.audience || '') ? str(a.audience, 28) : 'all';
+      const channel = a.channel === 'sms' ? 'sms' : 'email';
+      const subject = channel === 'sms' ? str(a.subject || a.name || 'Text message', 120) : str(a.subject, 120).replace(/\s+/g, ' '), body = String(a.body == null ? '' : a.body).replace(/\r/g, '').trim().slice(0, channel === 'sms' ? 300 : 4000);
+      if (channel === 'email' && subject.length < 4) fail('Enter the email subject.');
+      if (body.length < (channel === 'sms' ? 10 : 20)) fail(channel === 'sms' ? 'Write the text.' : 'Write the email text.');
+      const audience = ['12m', 'lapsed'].includes(a.audience) ? a.audience : /^tag:.{1,24}$/.test(a.audience || '') ? str(a.audience, 28) : /^list:/.test(a.audience || '') && (ctx.company.savedLists || []).some((l) => 'list:' + l.id === a.audience) ? a.audience : 'all';
       let x = a.id ? db.campaigns.find((k) => k.id === a.id && k.companyId === ctx.company.id) : null;
       if (a.id && !x) fail('Campaign not found.', 404);
       if (x && x.status !== 'draft') fail('This campaign was already sent. Start a new one.');
       const sn = SEASONS.find((k) => k.key === a.seasonKey);
       if (!x) { x = { id: id('camp'), companyId: ctx.company.id, seasonKey: sn ? sn.key : 'custom', name: sn ? sn.name : (str(a.name, 60) || 'Custom email'), status: 'draft', createdAt: now().toISOString(), by: ctx.user.name }; db.campaigns.push(x); }
-      Object.assign(x, { subject, body, audience });
-      return { ...campView(x), count: mkAudience(ctx.company, audience).length };
+      Object.assign(x, { subject, body, audience, channel });
+      return { ...campView(x), count: mkAudience(ctx.company, audience, channel).length };
     });
     def('marketing.test', ['admin'], true, (ctx, a) => {
       const x = db.campaigns.find((k) => k.id === a.id && k.companyId === ctx.company.id);
       if (!x) fail('Campaign not found.', 404);
+      if (x.channel === 'sms') {
+        if (phoneKey(ctx.user.phone).length !== 10) fail('Add your mobile number to your login (My account) to get a test text.');
+        db.messages.unshift({ id: id('msg'), companyId: ctx.company.id, at: now().toISOString(), recipient: ctx.user.phone, channel: 'sms', kind: 'marketing', body: smsCampBody(ctx.company, x, String(ctx.user.name || '').split(' ')[0]), campaignId: x.id });
+        return { to: ctx.user.phone };
+      }
       if (!mkAddress(ctx.company)) fail('Add your business mailing address first. The law requires it in every marketing email.');
       if (!emailOk(String(ctx.user.email || ''))) fail('Your login has no email address.');
       db.messages.unshift({ id: id('msg'), companyId: ctx.company.id, at: now().toISOString(), recipient: ctx.user.email, channel: 'email', kind: 'marketing', subject: `[Test] ${x.subject}`, body: mkBody(ctx.company, x, { name: ctx.user.name, mkToken: 'test' }), campaignId: x.id });
@@ -3540,9 +3606,9 @@
       const x = db.campaigns.find((k) => k.id === a.id && k.companyId === ctx.company.id);
       if (!x) fail('Campaign not found.', 404);
       if (x.status !== 'draft') fail('This campaign was already sent.');
-      if (!mkAddress(ctx.company)) fail('Add your business mailing address first. The law requires it in every marketing email.');
-      const list = mkAudience(ctx.company, x.audience);
-      if (!list.length) fail('No customers to send to. Customers need an email address and must not have unsubscribed.');
+      if (x.channel !== 'sms' && !mkAddress(ctx.company)) fail('Add your business mailing address first. The law requires it in every marketing email.');
+      const list = mkAudience(ctx.company, x.audience, x.channel === 'sms' ? 'sms' : undefined);
+      if (!list.length) fail(x.channel === 'sms' ? 'No customers to text. Only customers who ticked the text messages box when booking, and did not text STOP, can get texts.' : 'No customers to send to. Customers need an email address and must not have unsubscribed.');
       if (a.expect != null && Number(a.expect) !== list.length) fail(`The list changed: it is now ${list.length} customers. Check the number and press Send again.`);
       Object.assign(x, { status: 'sending', queue: list.map((u) => u.id), total: list.length, sent: 0, approvedAt: now().toISOString(), by: ctx.user.name });
       return campView(x);
@@ -4638,6 +4704,7 @@
         const b = cleanBooking(c, { ...l, passengers: splitPax(l.passengers, l.count, i), passengerName: q.contact.name + (l.count > 1 ? ` (car ${i + 1} of ${l.count})` : ''), passengerPhone: l.phone || q.contact.phone, passengerEmail: q.contact.email, ...(!l.phone && 'smsOk' in q.contact ? { smsOk: q.contact.smsOk } : {}), notes: [`Quote ${q.number}${label ? ` (${label})` : ''}`, l.notes].filter(Boolean).join('. ') }, { allowPast: false });
         const t = newTrip(c, b, cust || null, q.source === 'online' ? 'online' : 'phone', by, '', true);
         t.quoteId = q.id; t.quoteNumber = q.number; t.priceOverride = l.unitPrice; reprice(t);
+        if (q.src) t.src = clone(q.src);
         if (q.termsAgreed) t.termsAgreed = clone(q.termsAgreed);
         if (onFile(t) && q.card) t.card = clone(q.card);
         made.push(t);
@@ -4676,6 +4743,7 @@
       const cust = u && u.role === 'customer' && u.companyId === c.id && u.active !== false ? u : null;
       if (Array.isArray(a.lines)) for (const l of a.lines) if (l && l.pickupAt && !isNaN(new Date(l.pickupAt))) checkNotice(c, new Date(l.pickupAt).toISOString());
       const q = newQuote(c, a, 'online', cust, null);
+      { const src = cleanSrc(a.src); if (src) q.src = src; }
       quoteSay(q, `${c.name}: we got your quote request ${q.number}. We'll text you the price soon.`, `${c.name}: thank you for your quote request ${q.number}${q.eventName ? ` for ${q.eventName}` : ''}. Our team is pricing it now and will send you a link to review and book.`);
       return { number: q.number, company: pubCompany(c) };
     });
@@ -4699,6 +4767,7 @@
       const cust = u && u.role === 'customer' && u.companyId === c.id && u.active !== false ? u : null;
       if (Array.isArray(a.lines)) for (const l of a.lines) if (l && l.pickupAt && !isNaN(new Date(l.pickupAt))) checkNotice(c, new Date(l.pickupAt).toISOString());
       const q = newQuote(c, a, 'online', cust, null);
+      { const src = cleanSrc(a.src); if (src) q.src = src; }
       const prices = eventPrices(c, q.lines);
       const bad = prices.findIndex((x) => x.error);
       if (bad >= 0) { db.quotes.splice(db.quotes.indexOf(q), 1); c.nextQuote--; fail(`Ride ${bad + 1}: ${prices[bad].error}`); }
@@ -4762,6 +4831,126 @@
       return quoteView(q, false);
     });
     def('customer.quotes', ['customer'], false, (ctx) => db.quotes.filter((q) => q.customerId === ctx.user.id).sort((x, y) => y.createdAt.localeCompare(x.createdAt)).map((q) => ({ ...quoteView(q, false), token: q.token })));
+    // ---- Leads board (Dawit 2026-12-04, HighLevel-style pipeline) --------------
+    // One card per person who might book: quote requests (stage follows the
+    // quote), unfinished online bookings, and leads the office adds by hand.
+    const OPP_STAGES = ['new', 'quoted', 'booked', 'lost'];
+    const OPP_NAME = { new: 'New', quoted: 'Quoted', booked: 'Booked', lost: 'Lost' };
+    const quoteStage = (st) => (st === 'accepted' ? 'booked' : st === 'sent' ? 'quoted' : ['declined', 'cancelled', 'expired'].includes(st) ? 'lost' : 'new');
+    function syncOpps(c) {
+      db.opps = db.opps || [];
+      const cut = now().getTime() - 120 * 86400e3;
+      const byQuote = new Map(db.opps.filter((o) => o.companyId === c.id && o.quoteId).map((o) => [o.quoteId, o]));
+      for (const q of db.quotes) {
+        if (q.companyId !== c.id) continue;
+        const st = qStatus(q, c);
+        let o = byQuote.get(q.id);
+        if (!o) {
+          if (new Date(q.createdAt).getTime() < cut) continue;
+          o = { id: id('opp'), companyId: c.id, createdAt: q.createdAt, source: q.source === 'online' ? 'Quote request' : 'Quote by the office', quoteId: q.id, notes: [],
+            name: q.contact.name, phone: q.contact.phone || '', email: q.contact.email || '', what: [q.eventType, q.eventName].filter(Boolean).join(': ') || 'Quote', stage: quoteStage(st), qs: st };
+          db.opps.push(o);
+        } else if (o.qs !== st) { o.stage = quoteStage(st); o.qs = st; o.updatedAt = now().toISOString(); }
+        o.value = round2(quoteTotals(q).total || 0); o.quoteNumber = q.number; o.quoteToken = q.token;
+        if (st === 'accepted' && q.tripIds && q.tripIds[0]) o.tripId = q.tripIds[0];
+      }
+    }
+    // A new ride from the same phone or email closes their open card as Booked.
+    function oppBooked(company, t) {
+      const ph = phoneKey(t.passengerPhone), em = String(t.passengerEmail || '').toLowerCase();
+      const cut = now().getTime() - 30 * 86400e3;
+      for (const o of db.opps || []) {
+        if (o.companyId !== company.id || o.quoteId || !['new', 'quoted'].includes(o.stage) || new Date(o.createdAt).getTime() < cut) continue;
+        if ((ph.length === 10 && phoneKey(o.phone) === ph) || (em && o.email === em)) {
+          o.stage = 'booked'; o.tripId = t.id; o.tripRef = t.ref; o.value = t.price ? t.price.total : o.value; o.updatedAt = now().toISOString();
+          o.notes = o.notes || []; o.notes.unshift({ id: id('on'), at: now().toISOString(), by: 'System', kind: 'note', text: `Booked ride ${t.ref}.` });
+        }
+      }
+    }
+    const oppView = (o) => {
+      const q = o.quoteId && db.quotes.find((x) => x.id === o.quoteId);
+      const ch = channelOf(q || o);
+      return { ...clone(o), channel: ['Online (not tracked)', 'Phone and office'].includes(ch) ? '' : ch };
+    };
+    const ownOpp = (ctx, oid) => { const o = (db.opps || []).find((x) => x.id === oid && x.companyId === ctx.company.id); if (!o) fail('Lead not found.', 404); return o; };
+    const oppLog = (o, by, kind, text) => { o.notes = o.notes || []; o.notes.unshift({ id: id('on'), at: now().toISOString(), by, kind, text: str(text, 1000) }); if (o.notes.length > 100) o.notes.length = 100; o.updatedAt = now().toISOString(); };
+    def('dispatch.opps', STAFF, false, (ctx) => {
+      syncOpps(ctx.company);
+      const cut = now().getTime() - 60 * 86400e3;
+      // Booked and lost cards leave the board after 60 days; open ones stay.
+      const list = db.opps.filter((o) => o.companyId === ctx.company.id && !o.hidden && (['new', 'quoted'].includes(o.stage) || new Date(o.updatedAt || o.createdAt).getTime() >= cut));
+      return { stages: OPP_STAGES, list: list.sort((a, b) => String(b.updatedAt || b.createdAt).localeCompare(String(a.updatedAt || a.createdAt))).map(oppView) };
+    });
+    def('dispatch.saveOpp', STAFF, true, (ctx, a) => {
+      const name = str(a.name, 80);
+      if (name.length < 2) fail('Enter the name.');
+      const email = str(a.email, 120).toLowerCase();
+      if (email && !emailOk(email)) fail('Check the email address.');
+      const value = round2(Math.max(0, num(a.value, 0)));
+      let o = a.id ? ownOpp(ctx, a.id) : null;
+      if (!o) {
+        o = { id: id('opp'), companyId: ctx.company.id, createdAt: now().toISOString(), source: str(a.source, 40) || 'Added by the office', stage: 'new', notes: [] };
+        db.opps = db.opps || []; db.opps.push(o);
+        if (str(a.note)) oppLog(o, ctx.user.name, 'note', a.note);
+      }
+      Object.assign(o, { name, phone: str(a.phone, 30), email, what: str(a.what, 200), value, updatedAt: now().toISOString() });
+      if (a.stage && OPP_STAGES.includes(a.stage) && a.stage !== o.stage) { oppLog(o, ctx.user.name, 'stage', `Moved to ${OPP_NAME[a.stage]}.`); o.stage = a.stage; }
+      return oppView(o);
+    });
+    def('dispatch.oppStage', STAFF, true, (ctx, a) => {
+      const o = ownOpp(ctx, a.id);
+      if (!OPP_STAGES.includes(a.stage)) fail('Choose a stage.');
+      if (a.stage !== o.stage) {
+        oppLog(o, ctx.user.name, 'stage', `Moved to ${OPP_NAME[a.stage]}${a.stage === 'lost' && str(a.reason) ? ': ' + str(a.reason, 200) : ''}.`);
+        o.stage = a.stage;
+        if (a.stage === 'lost') o.lostReason = str(a.reason, 200);
+      }
+      return oppView(o);
+    });
+    def('dispatch.oppNote', STAFF, true, (ctx, a) => {
+      const o = ownOpp(ctx, a.id);
+      if (a.remove) { o.notes = (o.notes || []).filter((n) => n.id !== a.noteId); return oppView(o); }
+      if (str(a.text).length < 2) fail('Write the note first.');
+      oppLog(o, ctx.user.name, ['call', 'text', 'email', 'note'].includes(a.kind) ? a.kind : 'note', a.text);
+      return oppView(o);
+    });
+    def('dispatch.deleteOpp', STAFF, true, (ctx, a) => {
+      const o = ownOpp(ctx, a.id);
+      // A quote's card would come back on the next sync, so it is only hidden.
+      if (o.quoteId) o.hidden = true; else db.opps = db.opps.filter((x) => x !== o);
+      return { ok: true };
+    });
+    // The public booking page saves what a guest has typed so far, once they
+    // give a name and a phone or email. The office sees it as an unfinished booking.
+    def('public.saveDraft', 'public', true, (ctx, a) => {
+      const c = companyBySlug(a.slug);
+      const key = str(a.draftKey, 40);
+      if (!/^[A-Za-z0-9]{10,40}$/.test(key)) fail('Bad request.');
+      const name = str(a.name, 80), phone = str(a.phone, 30), email = str(a.email, 120).toLowerCase();
+      if (name.length < 2 || !(phoneKey(phone).length === 10 || emailOk(email))) return { ok: false };
+      db.opps = db.opps || [];
+      const hour = now().getTime() - 3600e3;
+      let o = db.opps.find((x) => x.companyId === c.id && x.draftKey === key);
+      if (!o) {
+        if (db.opps.filter((x) => x.companyId === c.id && x.draftKey && new Date(x.createdAt).getTime() > hour).length >= 100) return { ok: false };
+        const recent = now().getTime() - 7 * 86400e3;
+        o = db.opps.find((x) => x.companyId === c.id && !x.quoteId && ['new', 'quoted'].includes(x.stage) && new Date(x.createdAt).getTime() > recent
+          && ((phoneKey(phone).length === 10 && phoneKey(x.phone) === phoneKey(phone)) || (emailOk(email) && x.email === email)));
+        if (!o) { o = { id: id('opp'), companyId: c.id, createdAt: now().toISOString(), source: 'Unfinished booking', stage: 'new', notes: [] }; db.opps.push(o); }
+        { const src = cleanSrc(a.src); if (src && !o.src) o.src = src; }
+        o.draftKey = key;
+      }
+      if (o.stage === 'booked') return { ok: true };
+      const b = a.booking || {};
+      const ride = { service: b.service === 'hourly' ? 'hourly' : 'transfer', pickup: str(b.pickup, 200), dropoff: str(b.dropoff, 200), pickupAt: b.pickupAt && !isNaN(new Date(b.pickupAt)) ? new Date(b.pickupAt).toISOString() : '',
+        vehicleType: VEHICLE_TYPES.includes(b.vehicleType) ? b.vehicleType : '', passengers: Math.max(1, Math.min(60, Math.round(num(b.passengers, 1)))), hours: num(b.hours, 0), flight: str(b.flight, 20) };
+      let value = o.value || 0;
+      try { if (ride.pickup && (ride.dropoff || ride.service === 'hourly') && ride.pickupAt) value = round2(quoteFor(c, { ...b, priceOverride: null, adjustment: null }, null).total || 0); } catch (e) { /* price later */ }
+      const when = ride.pickupAt ? fmtLocal(ride.pickupAt, c, true) : '';
+      Object.assign(o, { name, phone: phone || o.phone || '', email: emailOk(email) ? email : o.email || '', ride, value,
+        what: [ride.vehicleType, when, ride.pickup && `${ride.pickup}${ride.dropoff ? ' to ' + ride.dropoff : ''}`].filter(Boolean).join(' · ').slice(0, 300), updatedAt: now().toISOString() });
+      return { ok: true };
+    });
     def('dispatch.quotes', STAFF, false, (ctx) => db.quotes.filter((q) => q.companyId === ctx.company.id).sort((x, y) => y.createdAt.localeCompare(x.createdAt)).map((q) => quoteView(q, true)));
     def('dispatch.getQuote', STAFF, false, (ctx, a) => quoteView(ownQuote(ctx, a.id), true));
     def('dispatch.saveQuote', STAFF, true, (ctx, a) => {
@@ -6649,8 +6838,8 @@
       const acc = u.accountId && db.accounts.find((x) => x.id === u.accountId);
       const lastTrip = trips.filter((t) => t.status !== 'cancelled').map((t) => t.pickupAt).sort().pop() || null;
       return { ...pubUser(u), hasLogin: !!u.passHash, discountPct: u.discountPct || 0, accountId: u.accountId || '', account: acc ? acc.name : '', notes: u.notes || '', trips: trips.length, spend: round2(done.reduce((s, t) => s + t.price.total, 0)), lastTrip,
-        tags: u.tags || [], followUpOn: u.followUpOn || '', followUpNote: u.followUpNote || '', crmNotes: (u.crmNotes || []).length, noMarketing: !!u.noMarketing,
-        lapsed: lapsedSet.has(u.id), agent: !!u.agent };
+        tags: u.tags || [], birthday: u.birthday || '', followUpOn: u.followUpOn || '', followUpNote: u.followUpNote || '', crmNotes: (u.crmNotes || []).length, noMarketing: !!u.noMarketing,
+        lapsed: lapsedSet.has(u.id), agent: !!u.agent, fields: { ...(u.fields || {}) } };
     }); });
     // ---- Customer CRM (Dawit 2026-12-02) -------------------------------------
     // Tags, a follow-up date, a notes log and one timeline of trips, notes and
@@ -6708,6 +6897,8 @@
       if (!(d >= 0 && d <= 50)) fail('Account discount must be between 0 and 50%.');
       u.discountPct = round2(d); u.notes = str(a.notes, 300);
       if ('tags' in a) u.tags = cleanTags(a.tags);
+      if (a.fields && typeof a.fields === 'object') u.fields = cleanFieldValues(ctx.company, a.fields);
+      if ('birthday' in a) { const b = str(a.birthday, 10); const m = b.match(/^(?:\d{4}-)?(\d{2})-(\d{2})$/); if (b && !m) fail('Choose the birthday.'); if (m) u.birthday = `${m[1]}-${m[2]}`; else delete u.birthday; }
       if ('followUpOn' in a) {
         const f = str(a.followUpOn, 10);
         if (f && !dateOk(f)) fail('Choose a follow-up date.');
@@ -6716,6 +6907,75 @@
       if ('accountId' in a) { if (a.accountId) { ownAccount(ctx, a.accountId); u.accountId = a.accountId; } else delete u.accountId; }
       if (str(a.phone)) u.phone = str(a.phone, 30);
       return pubUser(u);
+    });
+
+    // ---- Custom fields and saved lists (CRM step 6) --------------------------
+    // The office adds its own customer fields (e.g. "Hotel", "Assistant's
+    // name", "Wedding date") and saves a filtered customer list to reuse,
+    // for example in Marketing.
+    const FIELD_TYPES = { text: 'Text', number: 'Number', date: 'Date', choice: 'Choice' };
+    function cleanFieldValues(c, vals) {
+      const out = {};
+      for (const f of c.customFields || []) {
+        const v = str(vals[f.id], 200);
+        if (!v) continue;
+        if (f.type === 'number' && !isFinite(Number(v))) fail(`${f.label}: enter a number.`);
+        if (f.type === 'date' && !dateOk(v)) fail(`${f.label}: choose a date.`);
+        if (f.type === 'choice' && !(f.options || []).includes(v)) fail(`${f.label}: choose one of the options.`);
+        out[f.id] = f.type === 'number' ? String(Number(v)) : v;
+      }
+      return out;
+    }
+    // Does a customer match a saved list? Same rules as the Customers page filters.
+    function listMatcher(c, l) {
+      const lapsedSet = l.show === 'lapsed' ? lapsedIds(c) : null;
+      const today = todayIn(c), q = String(l.q || '').toLowerCase();
+      const f = l.fieldId && (c.customFields || []).find((x) => x.id === l.fieldId);
+      return (u) => {
+        if (l.show === 'due' && !(u.followUpOn && u.followUpOn <= today)) return false;
+        if (l.show === 'lapsed' && !lapsedSet.has(u.id)) return false;
+        if (/^tag:/.test(l.show || '') && !(u.tags || []).includes(l.show.slice(4))) return false;
+        if (q) { const acc = u.accountId && db.accounts.find((x) => x.id === u.accountId); if (![u.name, u.email, u.phone, acc ? acc.name : '', (u.tags || []).join(' ')].join(' ').toLowerCase().includes(q)) return false; }
+        if (f) { const v = String((u.fields || {})[f.id] || '').toLowerCase(), want = String(l.fieldValue || '').toLowerCase(); if (want ? (f.type === 'choice' ? v !== want : !v.includes(want)) : !v) return false; }
+        return true;
+      };
+    }
+    def('dispatch.customFields', STAFF, false, (ctx) => ({ fields: clone(ctx.company.customFields || []), lists: clone(ctx.company.savedLists || []), types: FIELD_TYPES }));
+    def('dispatch.saveCustomFields', ['admin'], true, (ctx, a) => {
+      const list = Array.isArray(a.fields) ? a.fields.slice(0, 13) : [];
+      if (list.length > 12) fail('Up to 12 custom fields.');
+      const old = ctx.company.customFields || [], seen = new Set();
+      ctx.company.customFields = list.map((f) => {
+        const label = str(f && f.label, 40);
+        if (!label) fail('Give each field a name.');
+        if (seen.has(label.toLowerCase())) fail(`"${label}" is used twice.`);
+        seen.add(label.toLowerCase());
+        const type = FIELD_TYPES[f.type] ? f.type : 'text';
+        const options = type === 'choice' ? [...new Set((Array.isArray(f.options) ? f.options : String(f.options || '').split(',')).map((o) => str(o, 40)).filter(Boolean))].slice(0, 20) : [];
+        if (type === 'choice' && options.length < 2) fail(`${label}: enter at least 2 choices, separated by commas.`);
+        const keep = f.id && old.find((x) => x.id === f.id);
+        return { id: keep ? keep.id : id('cf'), label, type, options };
+      });
+      return { fields: clone(ctx.company.customFields) };
+    });
+    def('dispatch.saveList', STAFF, true, (ctx, a) => {
+      const c = ctx.company, name = str(a.name, 40);
+      if (name.length < 2) fail('Name the list.');
+      c.savedLists = c.savedLists || [];
+      if (c.savedLists.length >= 30 && !a.id) fail('Up to 30 saved lists. Delete one first.');
+      const show = ['', 'due', 'lapsed'].includes(a.show || '') || /^tag:.{1,24}$/.test(a.show || '') ? str(a.show, 28) : '';
+      const fieldId = a.fieldId && (c.customFields || []).some((f) => f.id === a.fieldId) ? a.fieldId : '';
+      const l = { id: id('sl'), name, show, q: str(a.q, 60), fieldId, fieldValue: fieldId ? str(a.fieldValue, 60) : '', by: ctx.user.name, at: now().toISOString() };
+      if (!l.show && !l.q && !l.fieldId) fail('Choose a filter first, then save it as a list.');
+      if (c.savedLists.some((x) => x.name.toLowerCase() === name.toLowerCase())) fail('A list with that name already exists.');
+      c.savedLists.push(l);
+      return clone(l);
+    });
+    def('dispatch.deleteList', STAFF, true, (ctx, a) => {
+      const c = ctx.company, l = (c.savedLists || []).find((x) => x.id === a.id);
+      if (!l) fail('List not found.', 404);
+      c.savedLists = c.savedLists.filter((x) => x !== l);
+      return { ok: true };
     });
 
     // Drivers
@@ -6787,6 +7047,74 @@
       return { tripsMonth: trips.length, revenueMonth: round2(trips.reduce((s, t) => s + t.price.total, 0)), costMonth: round2(costs.reduce((s, x) => s + x.cost, 0)), serviceDueIn: v.serviceEvery ? v.serviceEvery - ((v.odometer || 0) - (v.lastServiceOdometer || 0)) : null };
     }
     // Reports: completed trips by pickup date (company time zone) between from and to, inclusive.
+    // Where a booking or lead came from: the ad click, the website that sent
+    // them, or the widget on the company's own site. Kept small on the record.
+    function cleanSrc(x) {
+      if (!x || typeof x !== 'object') return null;
+      const w = (v, n) => str(v, n).replace(/[^\w .:/@+-]/g, '');
+      const s = { utm: w(x.utm, 60).toLowerCase(), medium: w(x.medium, 60).toLowerCase(), campaign: w(x.campaign, 100), ref: w(x.ref, 120).toLowerCase().replace(/^www\./, ''), site: w(x.site, 120).toLowerCase().replace(/^www\./, '') };
+      for (const k of Object.keys(s)) if (!s[k]) delete s[k];
+      if (x.gclid) s.gclid = true;
+      if (x.fbclid) s.fbclid = true;
+      if (x.widget) s.widget = true;
+      return s;
+    }
+    const SEARCH_RE = /(^|\.)(google|bing|yahoo|duckduckgo|ecosia|baidu|yandex|search\.brave)\./;
+    const SOCIAL_RE = /(^|\.)(facebook|instagram|fb|messenger)\.|^(l|lm|m)\.facebook\./;
+    const PAID_RE = /^(cpc|ppc|paid|paidsearch|sem|ads?)$/;
+    const capWord = (w) => w.charAt(0).toUpperCase() + w.slice(1);
+    // One plain name per source, used on the Leads board and in Reports.
+    function channelOf(x) {
+      if (!x) return 'Online (not tracked)';
+      if (x.farmIn || x.source === 'partner' || x.source === 'affiliate') return 'Partner companies';
+      if (x.agent) return 'Travel agents';
+      if (x.source === 'import') return 'Imported';
+      if (x.source === 'highlevel') return 'HighLevel';
+      if (x.source === 'phone' || x.source === 'Added by the office' || x.source === 'Quote by the office') return 'Phone and office';
+      const s = x.src;
+      if (!s) return 'Online (not tracked)';
+      if (s.gclid || (/^(google|adwords)$/.test(s.utm || '') && PAID_RE.test(s.medium || ''))) return 'Google Ads';
+      if (s.fbclid || /^(facebook|instagram|fb|ig|meta)$/.test(s.utm || '')) return 'Facebook and Instagram';
+      if (s.utm) return capWord(s.utm);
+      if (s.ref && SEARCH_RE.test(s.ref)) return 'Google and other search';
+      if (s.ref && SOCIAL_RE.test(s.ref)) return 'Facebook and Instagram';
+      if (s.widget) return 'Your website';
+      if (s.ref) return 'Other websites';
+      return 'Booking link';
+    }
+    function leadSources(c, from, to) {
+      const tz = c.timezone, day = (iso) => localParts(iso, tz).date, inR = (iso) => { const d = day(iso); return d >= from && d <= to; };
+      const m = new Map(), row = (k) => { if (!m.has(k)) m.set(k, { channel: k, leads: 0, leadsBooked: 0, quotes: 0, quotesBooked: 0, bookings: 0, newCustomers: 0, revenue: 0, sites: {} }); return m.get(k); };
+      const quotes = db.quotes.filter((q) => q.companyId === c.id);
+      const qById = new Map(quotes.map((q) => [q.id, q]));
+      for (const o of db.opps || []) {
+        if (o.companyId !== c.id || o.hidden || !inR(o.createdAt)) continue;
+        const r = row(channelOf(o.quoteId ? qById.get(o.quoteId) || o : o)); r.leads++; if (o.stage === 'booked') r.leadsBooked++;
+      }
+      let qSent = 0, qWon = 0;
+      for (const q of quotes) {
+        if (!inR(q.createdAt)) continue;
+        const r = row(channelOf(q)); r.quotes++;
+        if (q.status !== 'new') qSent++;
+        if (q.status === 'accepted') { r.quotesBooked++; qWon++; }
+      }
+      const mine = db.trips.filter((t) => t.companyId === c.id && !t.officeDeleted);
+      const firstOf = new Map();
+      for (const t of mine) { const k = t.customerId || phoneKey(t.passengerPhone || ''); if (!k) continue; const f = firstOf.get(k); if (!f || t.createdAt < f.createdAt) firstOf.set(k, t); }
+      for (const t of mine) {
+        if (t.status === 'cancelled' || !inR(t.createdAt)) continue;
+        const r = row(channelOf(t));
+        r.revenue = round2(r.revenue + t.price.total);
+        if (t.returnOf || t.groupOf || t.landingOf || (t.series && t.series.n > 1)) continue;
+        r.bookings++;
+        const k = t.customerId || phoneKey(t.passengerPhone || '');
+        if (k && firstOf.get(k) === t) r.newCustomers++;
+        if (t.src && (t.src.site || t.src.ref)) { const h = t.src.site || t.src.ref; r.sites[h] = (r.sites[h] || 0) + 1; }
+      }
+      const rows = [...m.values()].map((r) => ({ ...r, sites: Object.entries(r.sites).sort((x, y) => y[1] - x[1]).slice(0, 5).map(([host, n]) => ({ host, n })), rate: r.leads ? Math.round(r.leadsBooked / r.leads * 100) : null }))
+        .sort((x, y) => y.revenue - x.revenue || y.bookings - x.bookings || y.leads - x.leads);
+      return { rows, quotesSent: qSent, quotesBooked: qWon, quoteRate: qSent ? Math.round(qWon / qSent * 100) : null };
+    }
     def('dispatch.reports', STAFF, false, (ctx, a) => {
       const c = ctx.company, tz = c.timezone;
       const from = dateOk(a.from) ? a.from : localParts(now().toISOString(), tz).date.slice(0, 8) + '01';
@@ -6817,7 +7145,7 @@
         for (const t of done) { const k = keyFn(t); if (k == null) continue; const r = m.get(k) || { key: k, label: labelFn ? labelFn(t) : k, trips: 0, revenue: 0 }; r.trips++; r.revenue = round2(r.revenue + t.price.total); m.set(k, r); }
         return [...m.values()].sort((x, y) => y.revenue - x.revenue);
       };
-      const srcLabel = (t) => t.farmIn ? 'From partner companies' : t.source === 'phone' ? 'Phone and office' : 'Online';
+      const srcLabel = channelOf;
       const customers = by((t) => t.accountId ? 'a:' + t.accountId : t.customerId ? 'c:' + t.customerId : 'p:' + (t.passengerName || '').toLowerCase(), (t) => {
         if (t.accountId) { const acc = db.accounts.find((x) => x.id === t.accountId); return (acc ? acc.name : 'Account') + ' (account)'; }
         const u = t.customerId && findUser(t.customerId); return u ? u.name : t.passengerName || 'Walk-in';
@@ -6852,7 +7180,7 @@
         series: buckets,
         bySource: by(srcLabel), byService: by((t) => SERVICES[t.service] || t.service), byVehicleType: by((t) => t.vehicleType),
         byPayment: [['Paid', paid], ['On company account', onAccount], ['Not paid yet', unpaid]].map(([label, arr]) => ({ key: label, label, trips: arr.length, revenue: sum(arr, (t) => t.price.total) })).filter((r) => r.trips),
-        customers, drivers, vehicles,
+        customers, drivers, vehicles, sources: leadSources(c, from, to),
         rows: done.concat(cancelled).sort((x, y) => x.pickupAt.localeCompare(y.pickupAt)).map((t) => {
           const v = tripView(t);
           return { date: dayOf(t), time: localParts(t.pickupAt, tz).hour + ':' + String(localParts(t.pickupAt, tz).minute).padStart(2, '0'), ref: t.ref, status: STATUS_LABELS[t.status], service: SERVICES[t.service], passenger: t.passengerName, account: v.account ? v.account.name : '', po: t.poNumber || '', costCenter: t.costCenter || '',
@@ -7527,6 +7855,7 @@
       db.messages.unshift({ id: id('msg'), companyId: null, tripId: null, ref: '', at: now().toISOString(), recipient: p.email, channel: 'email', kind: 'prospect', metered: true, subject, body,
         ...(emailOk(ctx.user.email || '') ? { replyTo: ctx.user.email } : {}) });
       logProspect(p, ctx.user.name, 'email', `Email sent: ${subject}\n\n${body}`);
+      if (!p.series) p.series = { start: now().toISOString(), step: 0 };
       if (p.stage === 'new') p.stage = 'contacted';
       if ('followUpOn' in a && dateOk(a.followUpOn)) { p.followUpOn = a.followUpOn; p.followUpNote = str(a.followUpNote, 200) || 'Check for a reply'; }
       return prospectView(p);
@@ -7577,6 +7906,183 @@
         body: `Good morning. These companies are due for a follow-up today:\n\n${lines.join('\n')}${due.length > 40 ? `\n...and ${due.length - 40} more.` : ''}\n\nOpen Sales in your LimoRelay owner login: ${siteUrl()}` });
       return true;
     }
+    // ---- Automations (Dawit 2026-12-04, HighLevel-style) ----------------------
+    // Ready-made follow-ups each company switches on and words itself. Emails
+    // only for now; texts join once the texting number is approved.
+    const AUTOMATIONS = [
+      { key: 'quote1', name: 'Quote not booked: first reminder', when: 'hours after the quote is sent', delay: 24, unit: 'h', marketing: false,
+        subject: 'Your quote from {company}', body: 'Hi {first},\n\nJust checking in on your quote {quote}. You can see it and book here:\n{link}\n\nQuestions? Call us at {phone}.\n\n{company}' },
+      { key: 'quote2', name: 'Quote not booked: second reminder', when: 'hours after the quote is sent', delay: 72, unit: 'h', marketing: false,
+        subject: 'Your quote {quote} is still open', body: 'Hi {first},\n\nYour quote {quote} is still open, but our cars book up fast. Book here to keep your date:\n{link}\n\nOr call us at {phone}.\n\n{company}' },
+      { key: 'unfinished', name: 'Unfinished online booking', when: 'minutes after they stop', delay: 60, unit: 'm', marketing: false,
+        subject: 'Finish your booking with {company}', body: 'Hi {first},\n\nYou started booking a ride with us but did not finish:\n{ride}\n\nFinish your booking here:\n{link}\n\nOr call us at {phone} and we will book it for you.\n\n{company}' },
+      { key: 'winback', name: 'Win back: no ride in a while', when: 'days after their last ride', delay: 90, unit: 'd', marketing: true,
+        subject: 'We miss you at {company}', body: 'Hi {first},\n\nIt has been a while since your last ride with us. We would love to drive you again.\n\nBook your next ride online, or call us at {phone}.\n\n{company}' },
+      { key: 'birthday', name: 'Happy birthday', when: 'on their birthday (set it on the customer)', delay: 0, unit: '', marketing: true,
+        subject: 'Happy birthday from {company}', body: 'Hi {first},\n\nHappy birthday from all of us at {company}! Celebrating tonight? Book your ride and enjoy the evening.\n\n{company}' },
+    ];
+    const autoCfg = (c) => {
+      const saved = c.automations || {};
+      return AUTOMATIONS.map((r) => ({ ...r, on: !!(saved[r.key] && saved[r.key].on), delay: saved[r.key] && saved[r.key].delay != null ? saved[r.key].delay : r.delay,
+        subject: (saved[r.key] && saved[r.key].subject) || r.subject, body: (saved[r.key] && saved[r.key].body) || r.body }));
+    };
+    function autoText(c, tpl, vars) {
+      return String(tpl || '').replace(/\{(\w+)\}/g, (m, k) => (k in vars ? vars[k] : k === 'company' ? c.name : k === 'phone' ? c.phone || '' : m));
+    }
+    function autoSend(c, rule, to, vars, extra) {
+      if (!emailOk(String(to || ''))) return false;
+      const first = String(vars.name || '').trim().split(/\s+/)[0] || 'there';
+      const v = { first, company: c.name, phone: c.phone || '', ...vars };
+      let body = autoText(c, rule.body, v);
+      if (rule.marketing) {
+        if (!mkAddress(c) || !extra || !extra.user) return false;
+        const u = extra.user; if (!u.mkToken) u.mkToken = randomId(10);
+        body += `\n\nBook now link: ${siteOf(c)}#book.${c.slug}\n\nSender address: ${c.name}, ${mkAddress(c)}\nUnsubscribe link: ${siteOf(c)}#unsub.${u.mkToken}`;
+      }
+      db.messages.unshift({ id: id('msg'), companyId: c.id, tripId: null, ref: (extra && extra.ref) || '', at: now().toISOString(), recipient: to, channel: 'email', kind: `auto_${rule.key}`, subject: autoText(c, rule.subject, v).replace(/\s+/g, ' ').slice(0, 140), body });
+      return true;
+    }
+    function automationTick() {
+      let changed = false;
+      const n = now(), ms = n.getTime();
+      for (const c of db.companies) {
+        if (c.status !== 'active' || !c.automations) continue;
+        const R = Object.fromEntries(autoCfg(c).filter((r) => r.on).map((r) => [r.key, r]));
+        if (!Object.keys(R).length) continue;
+        // Quotes sent but not booked.
+        for (const q of db.quotes) {
+          if (q.companyId !== c.id || q.status !== 'sent' || !q.sentAt || !q.contact || !emailOk(q.contact.email || '')) continue;
+          if (qStatus(q, c) !== 'sent') continue;
+          q.auto = q.auto || {};
+          for (const k of ['quote1', 'quote2']) {
+            const r = R[k]; if (!r || q.auto[k] || ms - new Date(q.sentAt).getTime() < r.delay * 3600e3) continue;
+            if (ms - new Date(q.sentAt).getTime() > (r.delay + 48) * 3600e3) { q.auto[k] = 'skipped'; changed = true; continue; }
+            q.auto[k] = n.toISOString(); changed = true;
+            autoSend(c, r, q.contact.email, { name: q.contact.name, quote: q.number, link: `${siteOf(c)}#quote.${q.token}` }, { ref: q.number });
+            qlog(q, `Automatic reminder emailed (${r.name})`, 'System');
+          }
+        }
+        // Unfinished online bookings.
+        if (R.unfinished) for (const o of db.opps || []) {
+          if (o.companyId !== c.id || o.source !== 'Unfinished booking' || o.stage !== 'new' || (o.auto && o.auto.unfinished) || !emailOk(o.email || '')) continue;
+          const idle = ms - new Date(o.updatedAt || o.createdAt).getTime();
+          if (idle < R.unfinished.delay * 60e3) continue;
+          o.auto = { ...(o.auto || {}), unfinished: n.toISOString() }; changed = true;
+          if (idle > 3 * 86400e3 || (o.ride && o.ride.pickupAt && new Date(o.ride.pickupAt).getTime() < ms)) continue;
+          const r = o.ride || {};
+          const ride = [r.vehicleType, r.pickupAt && fmtLocal(r.pickupAt, c, true), r.pickup && `from ${r.pickup}`, r.dropoff && `to ${r.dropoff}`].filter(Boolean).join(', ');
+          if (autoSend(c, R.unfinished, o.email, { name: o.name, ride: ride || 'your ride', link: `${siteOf(c)}#book.${c.slug}` })) {
+            o.notes = o.notes || []; o.notes.unshift({ id: id('on'), at: n.toISOString(), by: 'System', kind: 'email', text: 'Automatic email sent: finish your booking.' });
+          }
+        }
+        // Win back and birthdays: customers with an email who did not unsubscribe.
+        if (R.winback || R.birthday) {
+          const lp = localParts(n.toISOString(), c.timezone);
+          const last = {};
+          if (R.winback) for (const t of db.trips) if (t.companyId === c.id && t.customerId && t.status !== 'cancelled' && (!last[t.customerId] || t.pickupAt > last[t.customerId].pickupAt)) last[t.customerId] = t;
+          for (const u of db.users) {
+            if (u.companyId !== c.id || u.role !== 'customer' || u.agent || u.active === false || u.noMarketing || !emailOk(String(u.email || ''))) continue;
+            u.auto = u.auto || {};
+            const lt = last[u.id];
+            if (R.winback && lt && lt.status === 'completed' && u.auto.winback !== lt.id) {
+              const age = ms - new Date(lt.pickupAt).getTime();
+              if (age >= R.winback.delay * 86400e3 && lp.hour >= 9 && lp.hour < 18) {
+                u.auto.winback = lt.id; changed = true;
+                if (age < (R.winback.delay + 14) * 86400e3) autoSend(c, R.winback, u.email, { name: u.name, link: `${siteOf(c)}#book.${c.slug}` }, { user: u });
+              }
+            }
+            if (R.birthday && u.birthday && u.birthday === lp.date.slice(5) && u.auto.birthday !== lp.date.slice(0, 4) && lp.hour >= 9) {
+              u.auto.birthday = lp.date.slice(0, 4); changed = true;
+              autoSend(c, R.birthday, u.email, { name: u.name, link: `${siteOf(c)}#book.${c.slug}` }, { user: u });
+            }
+          }
+        }
+      }
+      return changed;
+    }
+    def('dispatch.automations', ['admin'], false, (ctx) => {
+      const c = ctx.company, since = now().getTime() - 30 * 86400e3;
+      const sent = {};
+      for (const m of db.messages) if (m.companyId === c.id && /^auto_/.test(m.kind || '') && new Date(m.at).getTime() >= since) sent[m.kind.slice(5)] = (sent[m.kind.slice(5)] || 0) + 1;
+      return { address: mkAddress(c), rules: autoCfg(c).map((r) => ({ ...r, sent30: sent[r.key] || 0, defSubject: AUTOMATIONS.find((x) => x.key === r.key).subject, defBody: AUTOMATIONS.find((x) => x.key === r.key).body })) };
+    });
+    def('dispatch.saveAutomation', ['admin'], true, (ctx, a) => {
+      const r = AUTOMATIONS.find((x) => x.key === a.key);
+      if (!r) fail('Automation not found.', 404);
+      const c = ctx.company; c.automations = c.automations || {};
+      const cur = c.automations[r.key] || {};
+      const next = { ...cur };
+      if ('on' in a) next.on = a.on === true || a.on === 'true';
+      if ('delay' in a && r.unit) {
+        const d = Math.round(num(a.delay, r.delay));
+        const lim = r.unit === 'm' ? [15, 1440] : r.unit === 'h' ? [1, 720] : [14, 730];
+        if (!(d >= lim[0] && d <= lim[1])) fail(`Choose between ${lim[0]} and ${lim[1]}.`);
+        next.delay = d;
+      }
+      if ('subject' in a) { const s = str(a.subject, 140).replace(/\s+/g, ' '); if (s.length < 3) fail('Enter the email subject.'); next.subject = s === r.subject ? '' : s; }
+      if ('body' in a) { const b = String(a.body == null ? '' : a.body).replace(/\r/g, '').trim().slice(0, 3000); if (b.length < 10) fail('Write the email text.'); next.body = b === r.body ? '' : b; }
+      if (next.on && r.marketing && !mkAddress(c)) fail('Add your business mailing address in Marketing first. The law requires it in marketing emails.');
+      c.automations[r.key] = next;
+      // Switching on never mails old records: anything already past its time is marked done.
+      if (next.on && !cur.on) {
+        const ms = now().getTime();
+        if (r.key === 'quote1' || r.key === 'quote2') for (const q of db.quotes) if (q.companyId === c.id && q.sentAt && ms - new Date(q.sentAt).getTime() > (next.delay || r.delay) * 3600e3) { q.auto = q.auto || {}; q.auto[r.key] = q.auto[r.key] || 'before'; }
+        if (r.key === 'unfinished') for (const o of db.opps || []) if (o.companyId === c.id && ms - new Date(o.updatedAt || o.createdAt).getTime() > (next.delay || r.delay) * 60e3) o.auto = { unfinished: 'before', ...(o.auto || {}) };
+      }
+      return autoCfg(c).find((x) => x.key === r.key);
+    });
+    def('dispatch.testAutomation', ['admin'], true, (ctx, a) => {
+      const r = autoCfg(ctx.company).find((x) => x.key === a.key);
+      if (!r) fail('Automation not found.', 404);
+      if (!emailOk(String(ctx.user.email || ''))) fail('Your login has no email address.');
+      const c = ctx.company;
+      const ok = autoSend(c, { ...r, subject: `[Test] ${r.subject}`, marketing: false }, ctx.user.email, { name: ctx.user.name, quote: `${c.refPrefix}-Q-0001`, link: `${siteOf(c)}#book.${c.slug}`, ride: 'SUV, Fri 10:00 AM, from your hotel to the airport' });
+      if (!ok) fail('Could not send the test.');
+      return { to: ctx.user.email };
+    });
+
+    // ---- Owner: follow-up email series to prospects ---------------------------
+    // After the owner's first email to a company from Sales, up to two follow-ups
+    // go out if nothing else was logged and the stage is still Contacted.
+    const SALES_SERIES = [
+      { days: 3, subject: 'Following up: free software for {company}', body: 'Hi {first},\n\nI wanted to follow up on my email about LimoRelay. It gives {company} an online booking page, a dispatch board and a driver app for free. You only pay 5 cents per text.\n\nWould 15 minutes this week work to show you?\n\n{me}\nLimoRelay' },
+      { days: 7, subject: 'Last note about LimoRelay', body: 'Hi {first},\n\nI will not keep filling your inbox. If you ever want free booking and dispatch software, or more rides from other companies in our network, just reply to this email.\n\nYou can also sign up yourself in 5 minutes at limorelay.com.\n\n{me}\nLimoRelay' },
+    ];
+    const seriesCfg = () => { const s = plat().salesSeries || {}; return { on: !!s.on, steps: SALES_SERIES.map((d, i) => ({ ...d, ...((s.steps || [])[i] || {}) })) }; };
+    function salesSeriesTick() {
+      const cfg = seriesCfg(); if (!cfg.on) return false;
+      let changed = false;
+      const ms = now().getTime();
+      const owner = db.users.find((u) => u.role === 'owner' && u.active !== false);
+      for (const p of db.prospects || []) {
+        if (!p.series || p.series.done || p.stage !== 'contacted' || !emailOk(p.email || '')) continue;
+        const start = new Date(p.series.start).getTime();
+        // Anything logged by hand after the first email means a person took over.
+        if ((p.activity || []).some((x) => new Date(x.at).getTime() > start + 1000 && x.by !== 'Automatic' && x.kind !== 'stage')) { p.series.done = true; changed = true; continue; }
+        const step = cfg.steps[p.series.step || 0];
+        if (!step) { p.series.done = true; changed = true; continue; }
+        if (ms - start < step.days * 86400e3) continue;
+        const first = String(p.contact || '').trim().split(/\s+/)[0] || 'there';
+        const fill = (t) => String(t).replace(/\{first\}/g, first).replace(/\{company\}/g, p.company).replace(/\{me\}/g, (owner && owner.name) || 'LimoRelay');
+        db.messages.unshift({ id: id('msg'), companyId: null, tripId: null, ref: '', at: now().toISOString(), recipient: p.email, channel: 'email', kind: 'prospect', metered: true, subject: fill(step.subject).slice(0, 140), body: fill(step.body),
+          ...(owner && emailOk(owner.email || '') ? { replyTo: owner.email } : {}) });
+        logProspect(p, 'Automatic', 'email', `Follow-up email ${(p.series.step || 0) + 1} sent: ${fill(step.subject)}`);
+        p.series.step = (p.series.step || 0) + 1; changed = true;
+      }
+      return changed;
+    }
+    def('owner.salesSeries', ['owner'], false, () => seriesCfg());
+    def('owner.saveSalesSeries', ['owner'], true, (ctx, a) => {
+      const steps = (Array.isArray(a.steps) ? a.steps : []).slice(0, SALES_SERIES.length).map((s, i) => {
+        const days = Math.round(num(s.days, SALES_SERIES[i].days));
+        if (!(days >= 1 && days <= 60)) fail('Choose 1 to 60 days.');
+        const subject = str(s.subject, 140), body = String(s.body || '').replace(/\r/g, '').trim().slice(0, 3000);
+        if (subject.length < 3 || body.length < 10) fail('Fill in each email subject and text.');
+        return { days, subject, body };
+      });
+      plat().salesSeries = { on: a.on === true || a.on === 'true', steps };
+      return seriesCfg();
+    });
     def('owner.plans', ['owner'], false, () => ({ plans: clone(PLANS), yearlyMonths: YEARLY_MONTHS, trialDays: TRIAL_DAYS, texts: textPlan().plans }));
     def('owner.companies', ['owner'], false, () => {
       const m = monthKey(now());
@@ -8935,6 +9441,35 @@
       if (!x) fail('Call not found.', 404);
       return clone(x);
     });
+    // ---- Missed-call text back (Dawit 2026-12-04) ------------------------------
+    // A caller to the company's LimoRelay phone number who hangs up before
+    // anyone talks, or whose call the office could not pick up, gets one text.
+    const DEFAULT_MISSED = 'Sorry we missed your call! Book online at {link} or reply to this text and we will get right back to you.';
+    const missedCfg = (c) => ({ on: !!(c.missedText && c.missedText.on), body: (c.missedText && c.missedText.body) || DEFAULT_MISSED });
+    function missedTextBack(call) {
+      const c = call && findCompany(call.companyId);
+      if (!c || call.chat || call.missedSent) return false;
+      const cfg = missedCfg(c);
+      const key = phoneKey(call.from);
+      if (!cfg.on || !key || key.length !== 10 || (db.smsOptOut || {})[key]) return false;
+      const since = now().getTime() - 12 * 3600e3;
+      if (db.messages.some((m) => m.kind === 'missed_call' && m.companyId === c.id && phoneKey(m.recipient) === key && new Date(m.at).getTime() > since)) return false;
+      call.missedSent = now().toISOString();
+      const body = `${c.name}: ${cfg.body.replace(/\{link\}/g, `${siteOf(c)}#book.${c.slug}`).replace(/\{company\}/g, c.name)} Reply STOP to opt out.`;
+      db.messages.unshift({ id: id('msg'), companyId: c.id, tripId: null, ref: 'Missed call', at: now().toISOString(), recipient: call.from, channel: 'sms', kind: 'missed_call', body });
+      return true;
+    }
+    def('dispatch.missedText', STAFF, false, (ctx) => {
+      const since = now().getTime() - 30 * 86400e3;
+      return { ...missedCfg(ctx.company), def: DEFAULT_MISSED, number: (ctx.company.phoneAgent && ctx.company.phoneAgent.number) || '', sent30: db.messages.filter((m) => m.companyId === ctx.company.id && m.kind === 'missed_call' && new Date(m.at).getTime() > since).length };
+    });
+    def('dispatch.saveMissedText', ['admin'], true, (ctx, a) => {
+      const body = str(a.body, 300).replace(/\s+/g, ' ');
+      if (body.length < 10) fail('Write the text.');
+      if ((a.on === true || a.on === 'true') && !(ctx.company.phoneAgent && phoneKey(ctx.company.phoneAgent.number))) fail('Set up your LimoRelay phone number on this page first.');
+      ctx.company.missedText = { on: a.on === true || a.on === 'true', body: body === DEFAULT_MISSED ? '' : body };
+      return missedCfg(ctx.company);
+    });
     def('dispatch.savePhoneAgent', STAFF, true, (ctx, a) => {
       if (ctx.user.role !== 'admin') fail('Only a company admin can change the phone agent.', 403);
       const s = a.settings || {};
@@ -8953,7 +9488,7 @@
       async start({ to, from, sid }) {
         await ensure();
         const key = phoneKey(to);
-        const c = key && db.companies.find((x) => x.status === 'active' && x.phoneAgent && x.phoneAgent.on && phoneKey(x.phoneAgent.number) === key);
+        const c = key && db.companies.find((x) => x.status === 'active' && x.phoneAgent && (x.phoneAgent.on || (x.missedText && x.missedText.on)) && phoneKey(x.phoneAgent.number) === key);
         if (!c) return null;
         const cfg = phcfg(c);
         let call = callsOf().find((x) => x.sid && x.sid === str(sid, 64));
@@ -8968,7 +9503,7 @@
         return {
           callId: call.id, company: { id: c.id, name: c.name, phone: c.phone || '' },
           greeting: cfg.greeting || `Thank you for calling ${c.name}. This is the virtual assistant. How can I help you today?`,
-          transferTo: cfg.transferTo || c.phone || '', context: voiceContext(c, call), fastVoice: !!cfg.fastVoice,
+          transferTo: cfg.transferTo || c.phone || '', context: voiceContext(c, call), fastVoice: !!cfg.fastVoice, agentOn: !!cfg.on,
         };
       },
       // A visitor opened the chat on the booking page or the company's website.
@@ -9020,8 +9555,9 @@
         if (!call) return;
         if (!call.endedAt) call.endedAt = now().toISOString();
         if (seconds) call.seconds = Math.round(num(seconds, 0));
-        if (outcome && (!call.outcome || outcome === 'transferred')) call.outcome = str(outcome, 30);
+        if (outcome && (!call.outcome || outcome === 'transferred' || outcome === 'missed')) call.outcome = str(outcome, 30);
         if (!call.outcome) call.outcome = call.transcript.some((x) => x.who === 'caller') ? 'answered' : 'hung up';
+        if (call.outcome === 'hung up' || outcome === 'missed') missedTextBack(call);
         save(db);
       },
     };
@@ -9140,6 +9676,8 @@
         if (purgeDeleted()) changed = true;
         if (marketingTick()) changed = true;
         if (crmDigestTick()) changed = true;
+        if (automationTick()) changed = true;
+        if (salesSeriesTick()) changed = true;
         if (changed) { syncFarmouts(); syncCredits(); meterTexts(); save(db); }
         return changed;
       },

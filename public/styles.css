@@ -1198,3 +1198,18 @@ html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 .drvflight { border: 1px solid var(--line); border-left: 4px solid #16a34a; border-radius: var(--r); padding: 8px 12px; display: grid; gap: 3px; margin: 6px 0; background: var(--surface); font-size: 15px; }
 .drvflight.late { border-left-color: #d97706; }
 .drvflight.bad { border-left-color: #dc2626; }
+
+/* Leads board (pipeline) */
+.lboard { display: grid; grid-template-columns: repeat(4, minmax(220px, 1fr)); gap: 12px; align-items: start; overflow-x: auto; padding-bottom: 8px; }
+.lcol { background: var(--muted-bg); border: 1px solid var(--line); border-radius: 12px; padding: 10px; min-height: 160px; }
+.lcol.over { outline: 2px dashed var(--ink-3); }
+.lcol > header { margin-bottom: 8px; padding: 0 2px; }
+.lcards { display: flex; flex-direction: column; gap: 8px; }
+.lcard { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 10px; cursor: pointer; display: flex; flex-direction: column; gap: 3px; }
+.lcard:hover { border-color: var(--ink-3); }
+.lcard.dragging { opacity: .5; }
+@media (max-width: 640px) { .lboard { grid-template-columns: repeat(4, 78vw); scroll-snap-type: x mandatory; } .lcol { scroll-snap-align: start; } }
+
+/* Booking widget inside another website's frame (/embed). */
+html.embed .topbar, html.embed .demobar, html.embed .appfoot, html.embed .pgbackwrap, html.embed .bh-auth { display: none !important; }
+html.embed main#view { padding-top: 12px; }

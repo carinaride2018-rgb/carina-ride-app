@@ -615,11 +615,12 @@ function createPhoneAgent({ env, core, publicUrl, log, warm }) {
       const from = bounce ? bounce.caller : (p.From || p.Caller);
       const info = await core.voice.start({ to: p.To || p.Called, from, sid: p.CallSid });
       if (!info) return twiml(`${say('Sorry, this number is not set up to take calls yet. Goodbye.')}<Hangup/>`);
-      if (!on) {
+      if (!on || info.agentOn === false) {
         await core.voice.end(info.callId, { outcome: 'transferred' });
         // Without the agent, a call forwarded back from the office would loop.
         if (bounce || (info.transferTo && digits(info.transferTo) === digits(p.From || p.Caller))) return twiml(`${say('Sorry, nobody is free right now. Please call back in a few minutes, or book online. Goodbye.')}<Hangup/>`);
-        return twiml(dial(info.transferTo));
+        // With an action URL, /after hears whether the office picked up (a missed call can get a text back).
+        return twiml(info.transferTo ? `<Dial timeout="25" action="${x(publicUrl)}twilio/voice/after" method="POST">${x(info.transferTo)}</Dial>` : dial(''));
       }
       const s = { sid: p.CallSid, callId: info.callId, context: info.context, transferTo: info.transferTo, from, messages: [], lastAt: Date.now(), silences: 0, misses: 0, outcome: '', noTransfer: !!bounce, relay: !!info.fastVoice && /^https:/.test(publicUrl) };
       calls.set(p.CallSid, s);
@@ -684,7 +685,9 @@ function createPhoneAgent({ env, core, publicUrl, log, warm }) {
     // The office line was dialed and that part of the call is over.
     async after(p) {
       const s = calls.get(p.CallSid);
-      if (!s) return twiml(`${say('Sorry, nobody is free right now. Please call back in a few minutes, or book online. Goodbye.')}<Hangup/>`);
+      // Agent off and the office did not pick up: a missed call (the company may text back).
+      if (!s && p.DialCallStatus === 'completed') return twiml('<Hangup/>');
+      if (!s) { if (p.DialCallStatus !== 'completed') await core.voice.end(null, { sid: p.CallSid, outcome: 'missed' }).catch(() => {}); return twiml(`${say('Sorry, nobody is free right now. Please call back in a few minutes, or book online. Goodbye.')}<Hangup/>`); }
       if (p.DialCallStatus === 'completed') {
         calls.delete(p.CallSid);
         sentToOffice.delete(digits(s.from));

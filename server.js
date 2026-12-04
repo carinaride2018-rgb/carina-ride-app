@@ -254,6 +254,13 @@ let demoHtml = null;
 function serveStatic(req, res) {
   let rel = decodeURIComponent(new URL(req.url, 'http://x').pathname);
   if (rel === '/manifest.webmanifest') return serveManifest(req, res);
+  // The website widget's page: the app, allowed inside another site's frame.
+  if (rel === '/embed') {
+    if (!indexHtml) indexHtml = fs.readFileSync(path.join(PUBLIC, 'index.html'), 'utf8');
+    const { 'X-Frame-Options': _xfo, ...rest } = SECURITY_HEADERS;
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', ...rest, 'Content-Security-Policy': 'frame-ancestors *', 'Referrer-Policy': 'strict-origin-when-cross-origin' });
+    return res.end(indexHtml.replace('<html', '<html data-embed="1"'));
+  }
   if (rel === '/' || rel === '/index.html' || rel === '/robots.txt' || rel === '/sitemap.xml' || rel.startsWith('/book/')) {
     return seoRoute(req, res, rel).catch((e) => { console.error('seo page', e.message); send(res, 500, 'Error', 'text/plain'); });
   }
