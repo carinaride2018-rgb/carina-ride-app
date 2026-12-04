@@ -5510,7 +5510,7 @@
         const due = (sn) => sn.sendOn <= today();
         v.innerHTML = `<div class="pagehead"><div class="stack" style="gap:4px"><h1>Marketing</h1>
             <p class="muted">Ready-made emails for each season. You check the text, send a test to yourself, then send it to your customers. Nothing goes out until you press Send.</p></div>
-            <button class="btn primary" type="button" id="mk-new">Write my own email</button></div>
+            <div class="row"><button class="btn" type="button" id="mk-newsms">Write a text</button><button class="btn primary" type="button" id="mk-new">Write my own email</button></div></div>
           <div class="tiles" style="margin-bottom:16px">
             <div class="tile"><span class="label">Customers with email</span><b>${d.audience.all}</b></div>
             <div class="tile"><span class="label">Booked in the last 12 months</span><b>${d.audience.recent}</b></div>
@@ -5532,8 +5532,9 @@
               <span class="small faint">${sn.lastSent ? `Last sent ${esc(fmtDate(sn.lastSent))}` : 'Not sent yet'}</span>
               <div><button class="btn sm" type="button" data-season="${sn.key}">Prepare email</button></div></div>`).join('')}</div>
           <h2 style="margin:22px 0 8px">Sent</h2>
-          ${done.length ? `<div class="tablewrap"><table><thead><tr><th>Campaign</th><th>Subject</th><th>Sent</th><th>Emails</th><th></th></tr></thead><tbody>${done.map((x) => `<tr><td><b>${esc(x.name)}</b></td><td class="small">${esc(x.subject)}</td><td class="small">${x.status === 'sending' ? '<span class="pill unpaid">Sending</span>' : esc(fmtDT(x.sentAt || x.createdAt))}</td><td class="num">${x.sent} of ${x.total}</td><td>${x.status === 'sending' ? `<button class="btn sm" type="button" data-stop="${x.id}">Stop</button>` : ''}</td></tr>`).join('')}</tbody></table></div>` : '<div class="panel muted">No campaign sent yet.</div>'}`;
+          ${done.length ? `<div class="tablewrap"><table><thead><tr><th>Campaign</th><th>Subject</th><th>Sent</th><th>Emails</th><th></th></tr></thead><tbody>${done.map((x) => `<tr><td><b>${esc(x.name)}</b>${x.channel === 'sms' ? ' <span class="pill off">Text</span>' : ''}</td><td class="small">${esc(x.channel === 'sms' ? x.body.slice(0, 80) : x.subject)}</td><td class="small">${x.status === 'sending' ? '<span class="pill unpaid">Sending</span>' : esc(fmtDT(x.sentAt || x.createdAt))}</td><td class="num">${x.sent} of ${x.total}</td><td>${x.status === 'sending' ? `<button class="btn sm" type="button" data-stop="${x.id}">Stop</button>` : ''}</td></tr>`).join('')}</tbody></table></div>` : '<div class="panel muted">No campaign sent yet.</div>'}`;
         $('#mk-addr', v).onsubmit = async (e) => { e.preventDefault(); try { await api('marketing.settings', formData(e.target)); toast('Address saved.'); refresh(); } catch (err) { toast(err.message, true); } };
+        $('#mk-newsms', v).onclick = () => editor(d, { seasonKey: 'custom', name: 'Text message', channel: 'sms', subject: '', body: 'Hi {first}, ', audience: 'all' });
         $('#mk-new', v).onclick = () => editor(d, { seasonKey: 'custom', name: 'Custom email', subject: '', body: `Hi {first},\n\n\n\n${session.company.name}`, audience: 'all' });
         $$('[data-season]', v).forEach((b) => { b.onclick = () => { const sn = d.seasons.find((k) => k.key === b.dataset.season); editor(d, { seasonKey: sn.key, name: sn.name, subject: sn.subject, body: sn.body, audience: 'all' }); }; });
         $$('[data-edit]', v).forEach((b) => { b.onclick = () => editor(d, d.campaigns.find((k) => k.id === b.dataset.edit)); });
@@ -5569,22 +5570,31 @@
       }
       function editor(d, c) {
         let cid = c.id || null;
-
-        const m = openModal({ title: c.name, wide: true, body: `<form id="mk-form" class="stack" novalidate>
-            <label class="field"><span>Subject</span><input name="subject" maxlength="120" value="${esc(c.subject)}"></label>
-            <label class="field"><span>Email text</span><textarea name="body" rows="12">${esc(c.body)}</textarea><span class="hint">{first} becomes the customer's first name. {company} becomes your company name. A "Book a ride" button, your address and the unsubscribe link are added for you.</span></label>
-            <label class="field"><span>Send to</span><select name="audience">${[['all', `All customers with an email (${d.audience.all})`], ['12m', `Customers who booked in the last 12 months (${d.audience.recent})`], ['lapsed', `Customers not booked in 90 days (${d.audience.lapsed})`], ...(d.tags || []).map((t) => ['tag:' + t.tag, `Customers tagged ${t.tag} (${t.count})`])].map(([k, l]) => `<option value="${esc(k)}" ${(c.audience || 'all') === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
+        const sms = c.channel === 'sms';
+        const S = d.sms || { all: 0, recent: 0, lapsed: 0, tags: {}, price: 0.05 };
+        const aud = sms
+          ? [['all', `All customers who agreed to texts (${S.all})`], ['12m', `Agreed to texts and booked in the last 12 months (${S.recent})`], ['lapsed', `Agreed to texts, not booked in 90 days (${S.lapsed})`], ...(d.tags || []).map((t) => ['tag:' + t.tag, `Tagged ${t.tag}, agreed to texts (${S.tags[t.tag] || 0})`])]
+          : [['all', `All customers with an email (${d.audience.all})`], ['12m', `Customers who booked in the last 12 months (${d.audience.recent})`], ['lapsed', `Customers not booked in 90 days (${d.audience.lapsed})`], ...(d.tags || []).map((t) => ['tag:' + t.tag, `Customers tagged ${t.tag} (${t.count})`])];
+        const m = openModal({ title: sms ? (c.name || 'Text message') : c.name, wide: true, body: `<form id="mk-form" class="stack" novalidate>
+            <input type="hidden" name="channel" value="${sms ? 'sms' : 'email'}">
+            ${sms ? `<div class="note small">Texts go only to customers who ticked the text messages box when they booked, and never to anyone who texted STOP. "${esc(session.company.name)}:" goes at the start and "Reply STOP to opt out." at the end. Each text costs $${Number(S.price).toFixed(2)}.</div>
+            <label class="field"><span>Text</span><textarea name="body" rows="4" maxlength="300" id="mk-smsbody">${esc(c.body)}</textarea><span class="hint"><span id="mk-len"></span> {first} = first name, {link} = your booking page.</span></label>`
+            : `<label class="field"><span>Subject</span><input name="subject" maxlength="120" value="${esc(c.subject)}"></label>
+            <label class="field"><span>Email text</span><textarea name="body" rows="12">${esc(c.body)}</textarea><span class="hint">{first} becomes the customer's first name. {company} becomes your company name. A "Book a ride" button, your address and the unsubscribe link are added for you.</span></label>`}
+            <label class="field"><span>Send to</span><select name="audience">${aud.map(([k, l]) => `<option value="${esc(k)}" ${(c.audience || 'all') === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
             <div id="mk-err"></div></form>`,
-          footer: `<button class="btn" type="button" id="mk-save">Save draft</button><button class="btn" type="button" id="mk-test">Send a test to me</button><button class="btn primary" type="button" id="mk-send">Send to customers</button>` });
+          footer: `<button class="btn" type="button" id="mk-save">Save draft</button><button class="btn" type="button" id="mk-test">${sms ? 'Send a test text to me' : 'Send a test to me'}</button><button class="btn primary" type="button" id="mk-send">${sms ? 'Text customers' : 'Send to customers'}</button>` });
+        const sb = $('#mk-smsbody', m);
+        if (sb) { const len = () => { const n = session.company.name.length + 2 + sb.value.length + 23; $('#mk-len', m).textContent = `About ${n} characters${n > 160 ? ` (${Math.ceil(n / 153)} texts each)` : ''}.`; }; sb.oninput = len; len(); }
         const save = async () => { const f = formData($('#mk-form', m)); const r = await api('marketing.save', { ...f, id: cid, seasonKey: c.seasonKey, name: c.name }); cid = r.id; return r; };
         const run = (btn, fn) => busy(btn, async () => { $('#mk-err', m).innerHTML = ''; try { await fn(); } catch (err) { showErr($('#mk-err', m), err); } });
         $('#mk-save', m).onclick = (e) => run(e.currentTarget, async () => { await save(); toast('Draft saved.'); closeModal(); refresh(); });
-        $('#mk-test', m).onclick = (e) => run(e.currentTarget, async () => { await save(); const r = await api('marketing.test', { id: cid }); toast(`Test sent to ${r.to}. Check your inbox.`); });
+        $('#mk-test', m).onclick = (e) => run(e.currentTarget, async () => { await save(); const r = await api('marketing.test', { id: cid }); toast(sms ? `Test text sent to ${r.to}.` : `Test sent to ${r.to}. Check your inbox.`); });
         $('#mk-send', m).onclick = (e) => run(e.currentTarget, async () => {
           const r = await save();
           if (!r.count) throw new Error('No customers to send to.');
           const box = $('#mk-err', m);
-          box.innerHTML = `<div class="note stack" style="gap:8px"><b>Send "${esc(r.subject)}" to ${r.count} customer${r.count === 1 ? '' : 's'}?</b><span class="small">This cannot be undone. Emails go out over the next few minutes.</span><div class="row"><button class="btn primary" type="button" id="mk-yes">Yes, send to ${r.count}</button><button class="btn" type="button" id="mk-no">Not yet</button></div></div>`;
+          box.innerHTML = `<div class="note stack" style="gap:8px"><b>${sms ? `Text ${r.count} customer${r.count === 1 ? '' : 's'}? About $${(r.count * Number(S.price)).toFixed(2)}.` : `Send "${esc(r.subject)}" to ${r.count} customer${r.count === 1 ? '' : 's'}?`}</b><span class="small">This cannot be undone. ${sms ? 'Texts' : 'Emails'} go out over the next few minutes.</span><div class="row"><button class="btn primary" type="button" id="mk-yes">Yes, send to ${r.count}</button><button class="btn" type="button" id="mk-no">Not yet</button></div></div>`;
           $('#mk-no', box).onclick = () => { box.innerHTML = ''; };
           $('#mk-yes', box).onclick = (ev) => busy(ev.currentTarget, async () => { try { await api('marketing.send', { id: cid, expect: r.count }); closeModal(); toast(`Sending to ${r.count} customers.`); refresh(); } catch (err) { showErr(box, err); } });
         });
@@ -5636,7 +5646,7 @@
 
     // Phone agent --------------------------------------------------------------
     // The AI that answers the company phone: its settings and every call it took.
-    const CALL_OUTCOME = { booked: 'Booked a ride', changed: 'Changed a ride', cancelled: 'Cancelled a ride', message: 'Message for the office', transferred: 'Sent to the office', answered: 'Answered questions', 'hung up': 'Hung up' };
+    const CALL_OUTCOME = { booked: 'Booked a ride', changed: 'Changed a ride', cancelled: 'Cancelled a ride', message: 'Message for the office', transferred: 'Sent to the office', answered: 'Answered questions', 'hung up': 'Hung up', missed: 'Missed (office did not answer)' };
     function drawPhone(v) {
       let last = '';
       async function refresh(silent) {
@@ -5679,6 +5689,20 @@
             body: `<p class="small muted">${esc(fmtDT(c.at))} · ${esc(CALL_OUTCOME[c.outcome] || 'Answered questions')}${(c.refs || []).length ? ` · ${esc(c.refs.join(', '))}` : ''}</p>
               <div class="stack" style="gap:8px">${(c.transcript || []).map((x) => x.who === 'system' ? `<div class="small" style="color:var(--danger,#b42318)"><b>Problem</b> ${esc(x.text)}</div>` : `<div><b class="small">${x.who === 'agent' ? 'Agent' : 'Caller'}</b><div>${esc(x.text)}</div></div>`).join('') || '<p class="faint">Nothing was said.</p>'}</div>` });
         }; });
+        drawMissed();
+      }
+      // Missed-call text back: a caller the office could not pick up gets one text.
+      async function drawMissed() {
+        let mt; try { mt = await api('dispatch.missedText'); } catch (e) { return; }
+        const pg = $('#pa-set', v); if (!pg || $('#mt-set', v)) return;
+        const box = document.createElement('form'); box.className = 'panel stack'; box.id = 'mt-set'; box.style.cssText = 'margin-bottom:16px;gap:10px';
+        box.innerHTML = `<h2 style="margin:0">Missed-call text back</h2>
+          <p class="small muted" style="margin:0">When someone calls your LimoRelay number${mt.number ? ` (${esc(fmtPhone(mt.number))})` : ''} and the office does not pick up, or they hang up before anyone talks, they get one text right away. Replies land in your Inbox. To catch calls to your own business line too, set that line to forward unanswered calls to your LimoRelay number (ask your phone company for "forward on no answer"). ${mt.sent30} sent in the last 30 days.</p>
+          <label class="switch"><input type="checkbox" name="on" ${mt.on ? 'checked' : ''} ${isAdmin ? '' : 'disabled'}><span>Text callers we miss</span></label>
+          <label class="field"><span>Text</span><textarea name="body" rows="2" maxlength="300" ${isAdmin ? '' : 'disabled'}>${esc(mt.body)}</textarea><span class="hint">"${esc(session.company.name)}:" goes first and "Reply STOP to opt out." last. {link} = your booking page. Each text costs 5 cents.</span></label>
+          ${isAdmin ? '<div><button class="btn sm primary" type="submit">Save</button></div>' : ''}`;
+        pg.after(box);
+        box.onsubmit = async (e) => { e.preventDefault(); try { await api('dispatch.saveMissedText', formData(box)); toast('Saved.'); } catch (err) { toast(err.message, true); } };
       }
       current = { poll: true, refresh };
       v.innerHTML = '<p class="faint">Loading…</p>';

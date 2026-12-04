@@ -2530,7 +2530,21 @@
       if (ev.getTime() < today) ev = seasonDate(sn, now().getUTCFullYear() + 1);
       return { eventDate: ev.toISOString().slice(0, 10), sendOn: new Date(ev.getTime() - sn.lead * 86400e3).toISOString().slice(0, 10) };
     }
-    function mkAudience(c, filter) {
+    // The mobile a customer agreed to get texts on (the SMS box on a booking), unless they texted STOP.
+    function smsTo(c, u, consent) {
+      const t = (consent || smsConsent(c)).get(u.id);
+      return t && !(db.smsOptOut || {})[phoneKey(t)] ? t : '';
+    }
+    function smsConsent(c) {
+      const m = new Map();
+      for (const t of db.trips) if (t.companyId === c.id && t.customerId && t.smsOk === true && phoneKey(t.passengerPhone).length === 10) m.set(t.customerId, t.passengerPhone);
+      return m;
+    }
+    function mkAudience(c, filter, channel) {
+      if (channel === 'sms') {
+        const consent = smsConsent(c), seenP = new Set();
+        return mkAudience(c, filter, 'any').filter((u) => { const p = smsTo(c, u, consent); if (!p || seenP.has(phoneKey(p))) return false; seenP.add(phoneKey(p)); return true; });
+      }
       const cut = now().getTime() - 365 * 86400e3;
       const recent = new Set(db.trips.filter((t) => t.companyId === c.id && t.customerId && t.status !== 'cancelled' && new Date(t.pickupAt).getTime() >= cut).map((t) => t.customerId));
       const seen = new Set();
@@ -2539,7 +2553,7 @@
       return db.users.filter((u) => {
         if (u.companyId !== c.id || u.role !== 'customer' || u.agent || u.active === false || u.noMarketing) return false;
         const e = String(u.email || '').toLowerCase();
-        if (!emailOk(e) || /\.demo$|@example\./.test(e) && !db.sample || seen.has(e)) return false;
+        if (channel !== 'any' && (!emailOk(e) || /\.demo$|@example\./.test(e) && !db.sample || seen.has(e))) return false;
         if (filter === '12m' && !recent.has(u.id)) return false;
         if (filter === 'lapsed' && !lapsed.has(u.id)) return false;
         if (tag && !(u.tags || []).some((x) => x.toLowerCase() === tag)) return false;
@@ -2547,6 +2561,7 @@
       });
     }
     const mkAddress = (c) => str(c.marketing && c.marketing.address, 200);
+    const smsCampBody = (c, x, first) => `${c.name}: ${String(x.body || '').replace(/\{first\}/g, first).replace(/\{company\}/g, c.name).replace(/\{phone\}/g, c.phone || '').replace(/\{link\}/g, `${siteOf(c)}#book.${c.slug}`).replace(/\s+/g, ' ').trim()} Reply STOP to opt out.`;
     function mkBody(c, camp, u) {
       if (!u.mkToken) u.mkToken = randomId(10);
       const first = String(u.name || '').trim().split(/\s+/)[0] || 'there';
@@ -2554,7 +2569,7 @@
       const site = siteOf(c);
       return `${text.trim()}\n\nBook now link: ${site}#book.${c.slug}\n\nSender address: ${c.name}, ${mkAddress(c)}\nUnsubscribe link: ${site}#unsub.${u.mkToken}`;
     }
-    const campView = (x) => ({ id: x.id, seasonKey: x.seasonKey, name: x.name, subject: x.subject, body: x.body, audience: x.audience, status: x.status, total: x.total || 0, sent: x.sent || 0, left: (x.queue || []).length, createdAt: x.createdAt, sentAt: x.sentAt || null, by: x.by || '' });
+    const campView = (x) => ({ id: x.id, channel: x.channel || 'email', seasonKey: x.seasonKey, name: x.name, subject: x.subject, body: x.body, audience: x.audience, status: x.status, total: x.total || 0, sent: x.sent || 0, left: (x.queue || []).length, createdAt: x.createdAt, sentAt: x.sentAt || null, by: x.by || '' });
     // Sends a campaign a few emails at a time, so ride messages are never held up behind it.
     function marketingTick() {
       let changed = false;
@@ -2564,6 +2579,13 @@
         const batch = (x.queue || []).splice(0, 15); changed = true;
         for (const uid of batch) {
           const u = findUser(uid);
+          if (x.channel === 'sms') {
+            const to = c && u && !u.noMarketing && u.active !== false ? smsTo(c, u) : '';
+            if (!to) continue;
+            const first = String(u.name || '').trim().split(/\s+/)[0] || 'there';
+            db.messages.unshift({ id: id('msg'), companyId: c.id, at: now().toISOString(), recipient: to, channel: 'sms', kind: 'marketing', body: smsCampBody(c, x, first), campaignId: x.id });
+            x.sent = (x.sent || 0) + 1; continue;
+          }
           if (!c || !u || u.noMarketing || u.active === false || !emailOk(String(u.email || ''))) continue;
           db.messages.unshift({ id: id('msg'), companyId: c.id, at: now().toISOString(), recipient: u.email, channel: 'email', kind: 'marketing', subject: x.subject, body: mkBody(c, x, u), campaignId: x.id });
           x.sent = (x.sent || 0) + 1;
@@ -3509,6 +3531,7 @@
       return {
         address: mkAddress(c),
         tags: [...new Set(db.users.filter((u) => u.companyId === c.id && u.role === 'customer').flatMap((u) => u.tags || []))].sort().map((t) => ({ tag: t, count: mkAudience(c, 'tag:' + t).length })),
+        sms: { all: mkAudience(c, 'all', 'sms').length, recent: mkAudience(c, '12m', 'sms').length, lapsed: mkAudience(c, 'lapsed', 'sms').length, tags: Object.fromEntries([...new Set(db.users.filter((u) => u.companyId === c.id && u.role === 'customer').flatMap((u) => u.tags || []))].map((t) => [t, mkAudience(c, 'tag:' + t, 'sms').length])), price: textPlan().perText || 0.05 },
         audience: { all: mkAudience(c, 'all').length, recent: mkAudience(c, '12m').length, lapsed: mkAudience(c, 'lapsed').length, unsubscribed: db.users.filter((u) => u.companyId === c.id && u.role === 'customer' && u.noMarketing).length },
         seasons: SEASONS.map((sn) => { const last = mine.filter((x) => x.seasonKey === sn.key && x.status !== 'draft').sort((a, b) => String(b.sentAt || b.createdAt).localeCompare(String(a.sentAt || a.createdAt)))[0]; return { key: sn.key, name: sn.name, subject: sn.subject, body: sn.body, ...seasonNext(sn), lastSent: last ? (last.sentAt || last.createdAt) : null }; }).sort((a, b) => a.sendOn.localeCompare(b.sendOn)),
         campaigns: mine.slice().sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt))).map(campView),
@@ -3521,21 +3544,27 @@
       return { address: addr };
     });
     def('marketing.save', ['admin'], true, (ctx, a) => {
-      const subject = str(a.subject, 120).replace(/\s+/g, ' '), body = String(a.body == null ? '' : a.body).replace(/\r/g, '').trim().slice(0, 4000);
-      if (subject.length < 4) fail('Enter the email subject.');
-      if (body.length < 20) fail('Write the email text.');
+      const channel = a.channel === 'sms' ? 'sms' : 'email';
+      const subject = channel === 'sms' ? str(a.subject || a.name || 'Text message', 120) : str(a.subject, 120).replace(/\s+/g, ' '), body = String(a.body == null ? '' : a.body).replace(/\r/g, '').trim().slice(0, channel === 'sms' ? 300 : 4000);
+      if (channel === 'email' && subject.length < 4) fail('Enter the email subject.');
+      if (body.length < (channel === 'sms' ? 10 : 20)) fail(channel === 'sms' ? 'Write the text.' : 'Write the email text.');
       const audience = ['12m', 'lapsed'].includes(a.audience) ? a.audience : /^tag:.{1,24}$/.test(a.audience || '') ? str(a.audience, 28) : 'all';
       let x = a.id ? db.campaigns.find((k) => k.id === a.id && k.companyId === ctx.company.id) : null;
       if (a.id && !x) fail('Campaign not found.', 404);
       if (x && x.status !== 'draft') fail('This campaign was already sent. Start a new one.');
       const sn = SEASONS.find((k) => k.key === a.seasonKey);
       if (!x) { x = { id: id('camp'), companyId: ctx.company.id, seasonKey: sn ? sn.key : 'custom', name: sn ? sn.name : (str(a.name, 60) || 'Custom email'), status: 'draft', createdAt: now().toISOString(), by: ctx.user.name }; db.campaigns.push(x); }
-      Object.assign(x, { subject, body, audience });
-      return { ...campView(x), count: mkAudience(ctx.company, audience).length };
+      Object.assign(x, { subject, body, audience, channel });
+      return { ...campView(x), count: mkAudience(ctx.company, audience, channel).length };
     });
     def('marketing.test', ['admin'], true, (ctx, a) => {
       const x = db.campaigns.find((k) => k.id === a.id && k.companyId === ctx.company.id);
       if (!x) fail('Campaign not found.', 404);
+      if (x.channel === 'sms') {
+        if (phoneKey(ctx.user.phone).length !== 10) fail('Add your mobile number to your login (My account) to get a test text.');
+        db.messages.unshift({ id: id('msg'), companyId: ctx.company.id, at: now().toISOString(), recipient: ctx.user.phone, channel: 'sms', kind: 'marketing', body: smsCampBody(ctx.company, x, String(ctx.user.name || '').split(' ')[0]), campaignId: x.id });
+        return { to: ctx.user.phone };
+      }
       if (!mkAddress(ctx.company)) fail('Add your business mailing address first. The law requires it in every marketing email.');
       if (!emailOk(String(ctx.user.email || ''))) fail('Your login has no email address.');
       db.messages.unshift({ id: id('msg'), companyId: ctx.company.id, at: now().toISOString(), recipient: ctx.user.email, channel: 'email', kind: 'marketing', subject: `[Test] ${x.subject}`, body: mkBody(ctx.company, x, { name: ctx.user.name, mkToken: 'test' }), campaignId: x.id });
@@ -3545,9 +3574,9 @@
       const x = db.campaigns.find((k) => k.id === a.id && k.companyId === ctx.company.id);
       if (!x) fail('Campaign not found.', 404);
       if (x.status !== 'draft') fail('This campaign was already sent.');
-      if (!mkAddress(ctx.company)) fail('Add your business mailing address first. The law requires it in every marketing email.');
-      const list = mkAudience(ctx.company, x.audience);
-      if (!list.length) fail('No customers to send to. Customers need an email address and must not have unsubscribed.');
+      if (x.channel !== 'sms' && !mkAddress(ctx.company)) fail('Add your business mailing address first. The law requires it in every marketing email.');
+      const list = mkAudience(ctx.company, x.audience, x.channel === 'sms' ? 'sms' : undefined);
+      if (!list.length) fail(x.channel === 'sms' ? 'No customers to text. Only customers who ticked the text messages box when booking, and did not text STOP, can get texts.' : 'No customers to send to. Customers need an email address and must not have unsubscribed.');
       if (a.expect != null && Number(a.expect) !== list.length) fail(`The list changed: it is now ${list.length} customers. Check the number and press Send again.`);
       Object.assign(x, { status: 'sending', queue: list.map((u) => u.id), total: list.length, sent: 0, approvedAt: now().toISOString(), by: ctx.user.name });
       return campView(x);
@@ -9234,6 +9263,35 @@
       if (!x) fail('Call not found.', 404);
       return clone(x);
     });
+    // ---- Missed-call text back (Dawit 2026-12-04) ------------------------------
+    // A caller to the company's LimoRelay phone number who hangs up before
+    // anyone talks, or whose call the office could not pick up, gets one text.
+    const DEFAULT_MISSED = 'Sorry we missed your call! Book online at {link} or reply to this text and we will get right back to you.';
+    const missedCfg = (c) => ({ on: !!(c.missedText && c.missedText.on), body: (c.missedText && c.missedText.body) || DEFAULT_MISSED });
+    function missedTextBack(call) {
+      const c = call && findCompany(call.companyId);
+      if (!c || call.chat || call.missedSent) return false;
+      const cfg = missedCfg(c);
+      const key = phoneKey(call.from);
+      if (!cfg.on || !key || key.length !== 10 || (db.smsOptOut || {})[key]) return false;
+      const since = now().getTime() - 12 * 3600e3;
+      if (db.messages.some((m) => m.kind === 'missed_call' && m.companyId === c.id && phoneKey(m.recipient) === key && new Date(m.at).getTime() > since)) return false;
+      call.missedSent = now().toISOString();
+      const body = `${c.name}: ${cfg.body.replace(/\{link\}/g, `${siteOf(c)}#book.${c.slug}`).replace(/\{company\}/g, c.name)} Reply STOP to opt out.`;
+      db.messages.unshift({ id: id('msg'), companyId: c.id, tripId: null, ref: 'Missed call', at: now().toISOString(), recipient: call.from, channel: 'sms', kind: 'missed_call', body });
+      return true;
+    }
+    def('dispatch.missedText', STAFF, false, (ctx) => {
+      const since = now().getTime() - 30 * 86400e3;
+      return { ...missedCfg(ctx.company), def: DEFAULT_MISSED, number: (ctx.company.phoneAgent && ctx.company.phoneAgent.number) || '', sent30: db.messages.filter((m) => m.companyId === ctx.company.id && m.kind === 'missed_call' && new Date(m.at).getTime() > since).length };
+    });
+    def('dispatch.saveMissedText', ['admin'], true, (ctx, a) => {
+      const body = str(a.body, 300).replace(/\s+/g, ' ');
+      if (body.length < 10) fail('Write the text.');
+      if ((a.on === true || a.on === 'true') && !(ctx.company.phoneAgent && phoneKey(ctx.company.phoneAgent.number))) fail('Set up your LimoRelay phone number on this page first.');
+      ctx.company.missedText = { on: a.on === true || a.on === 'true', body: body === DEFAULT_MISSED ? '' : body };
+      return missedCfg(ctx.company);
+    });
     def('dispatch.savePhoneAgent', STAFF, true, (ctx, a) => {
       if (ctx.user.role !== 'admin') fail('Only a company admin can change the phone agent.', 403);
       const s = a.settings || {};
@@ -9252,7 +9310,7 @@
       async start({ to, from, sid }) {
         await ensure();
         const key = phoneKey(to);
-        const c = key && db.companies.find((x) => x.status === 'active' && x.phoneAgent && x.phoneAgent.on && phoneKey(x.phoneAgent.number) === key);
+        const c = key && db.companies.find((x) => x.status === 'active' && x.phoneAgent && (x.phoneAgent.on || (x.missedText && x.missedText.on)) && phoneKey(x.phoneAgent.number) === key);
         if (!c) return null;
         const cfg = phcfg(c);
         let call = callsOf().find((x) => x.sid && x.sid === str(sid, 64));
@@ -9267,7 +9325,7 @@
         return {
           callId: call.id, company: { id: c.id, name: c.name, phone: c.phone || '' },
           greeting: cfg.greeting || `Thank you for calling ${c.name}. This is the virtual assistant. How can I help you today?`,
-          transferTo: cfg.transferTo || c.phone || '', context: voiceContext(c, call), fastVoice: !!cfg.fastVoice,
+          transferTo: cfg.transferTo || c.phone || '', context: voiceContext(c, call), fastVoice: !!cfg.fastVoice, agentOn: !!cfg.on,
         };
       },
       // A visitor opened the chat on the booking page or the company's website.
@@ -9319,8 +9377,9 @@
         if (!call) return;
         if (!call.endedAt) call.endedAt = now().toISOString();
         if (seconds) call.seconds = Math.round(num(seconds, 0));
-        if (outcome && (!call.outcome || outcome === 'transferred')) call.outcome = str(outcome, 30);
+        if (outcome && (!call.outcome || outcome === 'transferred' || outcome === 'missed')) call.outcome = str(outcome, 30);
         if (!call.outcome) call.outcome = call.transcript.some((x) => x.who === 'caller') ? 'answered' : 'hung up';
+        if (call.outcome === 'hung up' || outcome === 'missed') missedTextBack(call);
         save(db);
       },
     };
