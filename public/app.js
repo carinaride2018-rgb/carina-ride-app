@@ -5521,6 +5521,9 @@
             <label class="field"><span>Business mailing address</span><input name="address" value="${esc(d.address)}" placeholder="Street, city, state and ZIP"><span class="hint">Shown at the bottom of every marketing email. US law requires it, together with the unsubscribe link we add for you.</span></label>
             <div><button class="btn sm" type="submit">Save address</button></div></form>
           ${drafts.length ? `<h2 style="margin:18px 0 8px">Drafts</h2><div class="stack">${drafts.map((x) => `<div class="panel spread"><div class="stack" style="gap:2px"><b>${esc(x.name)}</b><span class="small muted">${esc(x.subject)}</span></div><div class="row"><button class="btn sm primary" type="button" data-edit="${x.id}">Open</button><button class="btn sm" type="button" data-del="${x.id}">Delete</button></div></div>`).join('')}</div>` : ''}
+          <h2 style="margin:18px 0 8px">Automations</h2>
+          <p class="small muted" style="margin:0 0 8px">Emails that go out by themselves when something happens. Switch on the ones you want and change the words if you like.</p>
+          <div class="stack" id="mk-auto"><div class="panel faint small">Loading…</div></div>
           <h2 style="margin:18px 0 8px">Seasons</h2>
           <div class="mkgrid">${d.seasons.map((sn) => `<div class="panel stack mkcard${due(sn) ? ' due' : ''}" style="gap:6px">
               <div class="spread"><b>${esc(sn.name)}</b>${due(sn) ? '<span class="pill unpaid">Send now</span>' : ''}</div>
@@ -5536,8 +5539,33 @@
         $$('[data-edit]', v).forEach((b) => { b.onclick = () => editor(d, d.campaigns.find((k) => k.id === b.dataset.edit)); });
         $$('[data-del]', v).forEach((b) => { b.onclick = async () => { try { await api('marketing.remove', { id: b.dataset.del }); toast('Draft deleted.'); refresh(); } catch (err) { toast(err.message, true); } }; });
         $$('[data-stop]', v).forEach((b) => { b.onclick = async () => { try { await api('marketing.remove', { id: b.dataset.stop }); toast('Stopped. No more emails go out for this campaign.'); refresh(); } catch (err) { toast(err.message, true); } }; });
+        drawAutos($('#mk-auto', v));
         if (pendingMk) { const aud = pendingMk.audience; pendingMk = null; editor(d, { seasonKey: 'custom', name: aud === 'lapsed' ? 'We miss you' : `Email to ${aud.slice(4)} customers`, subject: aud === 'lapsed' ? `We miss you at ${session.company.name}` : `News from ${session.company.name}`, body: aud === 'lapsed' ? `Hi {first},\n\nIt has been a while since your last ride with us. We would love to drive you again.\n\nBook your next ride online or call us at {phone}.\n\n${session.company.name}` : `Hi {first},\n\n\n\n${session.company.name}`, audience: aud }); }
         if (done.some((x) => x.status === 'sending')) setTimeout(() => { if (document.body.contains(v) && $('#mk-addr', v)) refresh(); }, 15000);
+      }
+      async function drawAutos(box) {
+        let a;
+        try { a = await api('dispatch.automations'); } catch (e) { return showErr(box, e); }
+        const unitTxt = { h: 'hours', m: 'minutes', d: 'days' };
+        box.innerHTML = a.rules.map((r) => `<div class="panel spread" style="gap:12px;flex-wrap:wrap"><div class="stack" style="gap:2px;flex:1;min-width:220px"><b>${esc(r.name)}</b>
+            <span class="small muted">${r.unit ? `${r.delay} ${unitTxt[r.unit]} ${esc(r.when.replace(/^(hours|minutes|days) /, ''))}` : esc(r.when)} · “${esc(r.subject.replace(/\{company\}/g, session.company.name).replace(/\{quote\}/g, 'Q-0001'))}”</span>
+            <span class="small faint">${r.sent30} sent in the last 30 days${r.marketing ? ' · marketing email: unsubscribe link and your address are added' : ''}</span></div>
+            <div class="row" style="gap:10px"><button class="btn sm" type="button" data-aedit="${r.key}">Edit</button><label class="switch"><input type="checkbox" data-aon="${r.key}" ${r.on ? 'checked' : ''}><span>${r.on ? 'On' : 'Off'}</span></label></div></div>`).join('');
+        $$('[data-aon]', box).forEach((el) => { el.onchange = async () => { try { await api('dispatch.saveAutomation', { key: el.dataset.aon, on: el.checked }); toast(el.checked ? 'Switched on.' : 'Switched off.'); drawAutos(box); } catch (err) { el.checked = !el.checked; toast(err.message, true); } }; });
+        $$('[data-aedit]', box).forEach((b) => { b.onclick = () => {
+          const r = a.rules.find((x) => x.key === b.dataset.aedit);
+          const m = openModal({ title: r.name, wide: true, body: `<form id="au-f" class="stack" novalidate>
+              ${r.unit ? `<label class="field"><span>Send after (${unitTxt[r.unit]})</span><input name="delay" type="number" min="1" value="${r.delay}"><span class="hint">${esc(r.when)}</span></label>` : ''}
+              <label class="field"><span>Subject</span><input name="subject" maxlength="140" value="${esc(r.subject)}"></label>
+              <label class="field"><span>Email text</span><textarea name="body" rows="10">${esc(r.body)}</textarea><span class="hint">{first} = first name, {company} = your company, {phone} = your phone, {link} = booking or quote link${r.key.startsWith('quote') ? ', {quote} = quote number' : ''}${r.key === 'unfinished' ? ', {ride} = the ride they started' : ''}.</span></label>
+              <div id="au-err"></div></form>`,
+            footer: '<button class="btn" type="button" id="au-reset">Use the original words</button><button class="btn" type="button" id="au-test">Send a test to me</button><span class="grow"></span><button class="btn" type="button" data-close>Cancel</button><button class="btn primary" type="button" id="au-save">Save</button>' });
+          $('[data-close]', m).onclick = closeModal;
+          const f = $('#au-f', m);
+          $('#au-reset', m).onclick = () => { f.subject.value = r.defSubject; f.body.value = r.defBody; };
+          $('#au-save', m).onclick = (e) => busy(e.currentTarget, async () => { try { await api('dispatch.saveAutomation', { key: r.key, ...formData(f) }); closeModal(); toast('Saved.'); drawAutos(box); } catch (err) { showErr($('#au-err', m), err); } });
+          $('#au-test', m).onclick = (e) => busy(e.currentTarget, async () => { try { await api('dispatch.saveAutomation', { key: r.key, ...formData(f) }); const t = await api('dispatch.testAutomation', { key: r.key }); toast(`Test sent to ${t.to}.`); } catch (err) { showErr($('#au-err', m), err); } });
+        }; });
       }
       function editor(d, c) {
         let cid = c.id || null;
@@ -6528,7 +6556,8 @@
           title: c.name, wide: true,
           body: `<form id="cf" class="stack" novalidate>
             <div class="grid2"><label class="field"><span>Tags</span><input id="cf-tags" name="tags" value="${esc((c.tags || []).join(', '))}" placeholder="VIP, Wedding, Corporate"><span class="hint">Separate with commas.${allTags.length ? ` Add: ${allTags.map((t) => `<button class="linkbtn" type="button" data-addtag="${esc(t)}">${esc(t)}</button>`).join(' · ')}` : ''}</span></label>
-              <label class="field"><span>Phone</span><input id="cf-phone" name="phone" value="${esc(c.phone)}"></label></div>
+              <div class="grid2" style="gap:10px"><label class="field"><span>Phone</span><input id="cf-phone" name="phone" value="${esc(c.phone)}"></label>
+              <label class="field"><span>Birthday</span><input id="cf-bday" name="birthday" type="date" value="${c.birthday ? '2000-' + esc(c.birthday) : ''}"><span class="hint">Year does not matter.</span></label></div></div>
             <div class="grid2"><label class="field"><span>Follow up on</span><input id="cf-fu" name="followUpOn" type="date" value="${esc(c.followUpOn || '')}"></label>
               <label class="field"><span>What to do then</span><input id="cf-fun" name="followUpNote" maxlength="200" value="${esc(c.followUpNote || '')}" placeholder="Ask about their New Year's party"></label></div>
             <div class="grid2"><label class="field"><span>Books for company account</span><select id="cf-acct" name="accountId"><option value="">None</option>${accounts.map((a) => `<option value="${a.id}" ${c.accountId === a.id ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></label>
@@ -7133,8 +7162,8 @@
     let salesView = 'list', salesF = { q: '', stage: '', city: '', due: false };
     async function drawSales(v) {
       current = { poll: false };
-      let d;
-      try { d = await api('owner.crm'); } catch (e) { return showErr(v, e); }
+      let d, ser;
+      try { [d, ser] = await Promise.all([api('owner.crm'), api('owner.salesSeries')]); d.series = ser; } catch (e) { return showErr(v, e); }
       const today = d.today;
       const count = (st) => d.prospects.filter((p) => p.stage === st).length;
       const isDue = (p) => p.followUpOn && p.followUpOn <= today && !['signed', 'lost'].includes(p.stage);
@@ -7157,6 +7186,7 @@
             <div id="sl-adserr"></div>
             <div><button class="btn primary" type="submit">Save</button></div>
           </form></details>
+        <div class="row" style="gap:10px;margin:-4px 0 14px;flex-wrap:wrap"><label class="switch"><input type="checkbox" id="sl-series" ${d.series && d.series.on ? 'checked' : ''}><span>After my first email, send 2 follow-up emails by themselves (stops when you log a call or note, or change the stage)</span></label><button class="linkbtn small" type="button" id="sl-seriesedit">Edit the emails</button></div>
         <div class="subtabs"><button type="button" data-sv="list" aria-pressed="${salesView === 'list'}">Companies</button><button type="button" data-sv="cities" aria-pressed="${salesView === 'cities'}">Cities</button></div>
         <div id="sl-body"></div>`;
       const body = $('#sl-body', v);
@@ -7197,6 +7227,20 @@
       $$('[data-sv]', v).forEach((b) => { b.onclick = () => { salesView = b.dataset.sv; drawSales(v); }; });
       $('#sl-adsf', v).onsubmit = (e) => { e.preventDefault(); busy($('button[type=submit]', e.target), async () => { const f = formData(e.target); try { const r = await api('owner.adsSettings', { on: e.target.elements.on.checked, tagId: f.tagId, label: f.label }); toast(r.on ? 'Google Ads saved.' : 'Google Ads is off.'); $('#sl-adserr', v).innerHTML = ''; $('#sl-ads summary .muted', v).textContent = r.on ? `On · ${r.tagId}` : 'Off'; } catch (err) { showErr($('#sl-adserr', v), err); } }); };
       $('#sl-digest', v).onchange = async (e) => { try { await api('owner.crmSettings', { digest: e.target.checked }); toast(e.target.checked ? 'Morning email on.' : 'Morning email off.'); } catch (err) { toast(err.message, true); } };
+      const saveSeries = (on, steps) => api('owner.saveSalesSeries', { on, steps });
+      $('#sl-series', v).onchange = async (e) => { try { d.series = await saveSeries(e.target.checked, d.series.steps); toast(e.target.checked ? 'Follow-up emails on.' : 'Follow-up emails off.'); } catch (err) { e.target.checked = !e.target.checked; toast(err.message, true); } };
+      $('#sl-seriesedit', v).onclick = () => {
+        const m = openModal({ title: 'Follow-up emails', wide: true, body: `<form id="ss-f" class="stack" novalidate><p class="small muted" style="margin:0">Days are counted from your first email. {first} = contact's first name, {company} = their company, {me} = your name.</p>
+            ${d.series.steps.map((st, i) => `<section class="panel stack" style="gap:8px"><b>Email ${i + 2}</b><label class="field"><span>Days after the first email</span><input data-k="days" data-i="${i}" type="number" min="1" max="60" value="${st.days}"></label>
+              <label class="field"><span>Subject</span><input data-k="subject" data-i="${i}" value="${esc(st.subject)}"></label><label class="field"><span>Email text</span><textarea data-k="body" data-i="${i}" rows="7">${esc(st.body)}</textarea></label></section>`).join('')}
+            <div id="ss-err"></div></form>`, footer: '<span class="grow"></span><button class="btn" type="button" data-close>Cancel</button><button class="btn primary" type="button" id="ss-save">Save</button>' });
+        $('[data-close]', m).onclick = closeModal;
+        $('#ss-save', m).onclick = (e) => busy(e.currentTarget, async () => {
+          const steps = d.series.steps.map((st) => ({ ...st }));
+          $$('[data-k]', m).forEach((el) => { steps[+el.dataset.i][el.dataset.k] = el.value; });
+          try { d.series = await saveSeries(d.series.on, steps); closeModal(); toast('Saved.'); } catch (err) { showErr($('#ss-err', m), err); }
+        });
+      };
       $('#sl-add', v).onclick = () => prospectModal(null);
       $('#sl-imp', v).onclick = () => importProspects();
       $('#sl-csv', v).onclick = () => {

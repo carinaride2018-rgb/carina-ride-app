@@ -6769,7 +6769,7 @@
       const acc = u.accountId && db.accounts.find((x) => x.id === u.accountId);
       const lastTrip = trips.filter((t) => t.status !== 'cancelled').map((t) => t.pickupAt).sort().pop() || null;
       return { ...pubUser(u), hasLogin: !!u.passHash, discountPct: u.discountPct || 0, accountId: u.accountId || '', account: acc ? acc.name : '', notes: u.notes || '', trips: trips.length, spend: round2(done.reduce((s, t) => s + t.price.total, 0)), lastTrip,
-        tags: u.tags || [], followUpOn: u.followUpOn || '', followUpNote: u.followUpNote || '', crmNotes: (u.crmNotes || []).length, noMarketing: !!u.noMarketing,
+        tags: u.tags || [], birthday: u.birthday || '', followUpOn: u.followUpOn || '', followUpNote: u.followUpNote || '', crmNotes: (u.crmNotes || []).length, noMarketing: !!u.noMarketing,
         lapsed: lapsedSet.has(u.id), agent: !!u.agent };
     }); });
     // ---- Customer CRM (Dawit 2026-12-02) -------------------------------------
@@ -6828,6 +6828,7 @@
       if (!(d >= 0 && d <= 50)) fail('Account discount must be between 0 and 50%.');
       u.discountPct = round2(d); u.notes = str(a.notes, 300);
       if ('tags' in a) u.tags = cleanTags(a.tags);
+      if ('birthday' in a) { const b = str(a.birthday, 10); const m = b.match(/^(?:\d{4}-)?(\d{2})-(\d{2})$/); if (b && !m) fail('Choose the birthday.'); if (m) u.birthday = `${m[1]}-${m[2]}`; else delete u.birthday; }
       if ('followUpOn' in a) {
         const f = str(a.followUpOn, 10);
         if (f && !dateOk(f)) fail('Choose a follow-up date.');
@@ -7647,6 +7648,7 @@
       db.messages.unshift({ id: id('msg'), companyId: null, tripId: null, ref: '', at: now().toISOString(), recipient: p.email, channel: 'email', kind: 'prospect', metered: true, subject, body,
         ...(emailOk(ctx.user.email || '') ? { replyTo: ctx.user.email } : {}) });
       logProspect(p, ctx.user.name, 'email', `Email sent: ${subject}\n\n${body}`);
+      if (!p.series) p.series = { start: now().toISOString(), step: 0 };
       if (p.stage === 'new') p.stage = 'contacted';
       if ('followUpOn' in a && dateOk(a.followUpOn)) { p.followUpOn = a.followUpOn; p.followUpNote = str(a.followUpNote, 200) || 'Check for a reply'; }
       return prospectView(p);
@@ -7697,6 +7699,183 @@
         body: `Good morning. These companies are due for a follow-up today:\n\n${lines.join('\n')}${due.length > 40 ? `\n...and ${due.length - 40} more.` : ''}\n\nOpen Sales in your LimoRelay owner login: ${siteUrl()}` });
       return true;
     }
+    // ---- Automations (Dawit 2026-12-04, HighLevel-style) ----------------------
+    // Ready-made follow-ups each company switches on and words itself. Emails
+    // only for now; texts join once the texting number is approved.
+    const AUTOMATIONS = [
+      { key: 'quote1', name: 'Quote not booked: first reminder', when: 'hours after the quote is sent', delay: 24, unit: 'h', marketing: false,
+        subject: 'Your quote from {company}', body: 'Hi {first},\n\nJust checking in on your quote {quote}. You can see it and book here:\n{link}\n\nQuestions? Call us at {phone}.\n\n{company}' },
+      { key: 'quote2', name: 'Quote not booked: second reminder', when: 'hours after the quote is sent', delay: 72, unit: 'h', marketing: false,
+        subject: 'Your quote {quote} is still open', body: 'Hi {first},\n\nYour quote {quote} is still open, but our cars book up fast. Book here to keep your date:\n{link}\n\nOr call us at {phone}.\n\n{company}' },
+      { key: 'unfinished', name: 'Unfinished online booking', when: 'minutes after they stop', delay: 60, unit: 'm', marketing: false,
+        subject: 'Finish your booking with {company}', body: 'Hi {first},\n\nYou started booking a ride with us but did not finish:\n{ride}\n\nFinish your booking here:\n{link}\n\nOr call us at {phone} and we will book it for you.\n\n{company}' },
+      { key: 'winback', name: 'Win back: no ride in a while', when: 'days after their last ride', delay: 90, unit: 'd', marketing: true,
+        subject: 'We miss you at {company}', body: 'Hi {first},\n\nIt has been a while since your last ride with us. We would love to drive you again.\n\nBook your next ride online, or call us at {phone}.\n\n{company}' },
+      { key: 'birthday', name: 'Happy birthday', when: 'on their birthday (set it on the customer)', delay: 0, unit: '', marketing: true,
+        subject: 'Happy birthday from {company}', body: 'Hi {first},\n\nHappy birthday from all of us at {company}! Celebrating tonight? Book your ride and enjoy the evening.\n\n{company}' },
+    ];
+    const autoCfg = (c) => {
+      const saved = c.automations || {};
+      return AUTOMATIONS.map((r) => ({ ...r, on: !!(saved[r.key] && saved[r.key].on), delay: saved[r.key] && saved[r.key].delay != null ? saved[r.key].delay : r.delay,
+        subject: (saved[r.key] && saved[r.key].subject) || r.subject, body: (saved[r.key] && saved[r.key].body) || r.body }));
+    };
+    function autoText(c, tpl, vars) {
+      return String(tpl || '').replace(/\{(\w+)\}/g, (m, k) => (k in vars ? vars[k] : k === 'company' ? c.name : k === 'phone' ? c.phone || '' : m));
+    }
+    function autoSend(c, rule, to, vars, extra) {
+      if (!emailOk(String(to || ''))) return false;
+      const first = String(vars.name || '').trim().split(/\s+/)[0] || 'there';
+      const v = { first, company: c.name, phone: c.phone || '', ...vars };
+      let body = autoText(c, rule.body, v);
+      if (rule.marketing) {
+        if (!mkAddress(c) || !extra || !extra.user) return false;
+        const u = extra.user; if (!u.mkToken) u.mkToken = randomId(10);
+        body += `\n\nBook now link: ${siteOf(c)}#book.${c.slug}\n\nSender address: ${c.name}, ${mkAddress(c)}\nUnsubscribe link: ${siteOf(c)}#unsub.${u.mkToken}`;
+      }
+      db.messages.unshift({ id: id('msg'), companyId: c.id, tripId: null, ref: (extra && extra.ref) || '', at: now().toISOString(), recipient: to, channel: 'email', kind: `auto_${rule.key}`, subject: autoText(c, rule.subject, v).replace(/\s+/g, ' ').slice(0, 140), body });
+      return true;
+    }
+    function automationTick() {
+      let changed = false;
+      const n = now(), ms = n.getTime();
+      for (const c of db.companies) {
+        if (c.status !== 'active' || !c.automations) continue;
+        const R = Object.fromEntries(autoCfg(c).filter((r) => r.on).map((r) => [r.key, r]));
+        if (!Object.keys(R).length) continue;
+        // Quotes sent but not booked.
+        for (const q of db.quotes) {
+          if (q.companyId !== c.id || q.status !== 'sent' || !q.sentAt || !q.contact || !emailOk(q.contact.email || '')) continue;
+          if (qStatus(q, c) !== 'sent') continue;
+          q.auto = q.auto || {};
+          for (const k of ['quote1', 'quote2']) {
+            const r = R[k]; if (!r || q.auto[k] || ms - new Date(q.sentAt).getTime() < r.delay * 3600e3) continue;
+            if (ms - new Date(q.sentAt).getTime() > (r.delay + 48) * 3600e3) { q.auto[k] = 'skipped'; changed = true; continue; }
+            q.auto[k] = n.toISOString(); changed = true;
+            autoSend(c, r, q.contact.email, { name: q.contact.name, quote: q.number, link: `${siteOf(c)}#quote.${q.token}` }, { ref: q.number });
+            qlog(q, `Automatic reminder emailed (${r.name})`, 'System');
+          }
+        }
+        // Unfinished online bookings.
+        if (R.unfinished) for (const o of db.opps || []) {
+          if (o.companyId !== c.id || o.source !== 'Unfinished booking' || o.stage !== 'new' || (o.auto && o.auto.unfinished) || !emailOk(o.email || '')) continue;
+          const idle = ms - new Date(o.updatedAt || o.createdAt).getTime();
+          if (idle < R.unfinished.delay * 60e3) continue;
+          o.auto = { ...(o.auto || {}), unfinished: n.toISOString() }; changed = true;
+          if (idle > 3 * 86400e3 || (o.ride && o.ride.pickupAt && new Date(o.ride.pickupAt).getTime() < ms)) continue;
+          const r = o.ride || {};
+          const ride = [r.vehicleType, r.pickupAt && fmtLocal(r.pickupAt, c, true), r.pickup && `from ${r.pickup}`, r.dropoff && `to ${r.dropoff}`].filter(Boolean).join(', ');
+          if (autoSend(c, R.unfinished, o.email, { name: o.name, ride: ride || 'your ride', link: `${siteOf(c)}#book.${c.slug}` })) {
+            o.notes = o.notes || []; o.notes.unshift({ id: id('on'), at: n.toISOString(), by: 'System', kind: 'email', text: 'Automatic email sent: finish your booking.' });
+          }
+        }
+        // Win back and birthdays: customers with an email who did not unsubscribe.
+        if (R.winback || R.birthday) {
+          const lp = localParts(n.toISOString(), c.timezone);
+          const last = {};
+          if (R.winback) for (const t of db.trips) if (t.companyId === c.id && t.customerId && t.status !== 'cancelled' && (!last[t.customerId] || t.pickupAt > last[t.customerId].pickupAt)) last[t.customerId] = t;
+          for (const u of db.users) {
+            if (u.companyId !== c.id || u.role !== 'customer' || u.agent || u.active === false || u.noMarketing || !emailOk(String(u.email || ''))) continue;
+            u.auto = u.auto || {};
+            const lt = last[u.id];
+            if (R.winback && lt && lt.status === 'completed' && u.auto.winback !== lt.id) {
+              const age = ms - new Date(lt.pickupAt).getTime();
+              if (age >= R.winback.delay * 86400e3 && lp.hour >= 9 && lp.hour < 18) {
+                u.auto.winback = lt.id; changed = true;
+                if (age < (R.winback.delay + 14) * 86400e3) autoSend(c, R.winback, u.email, { name: u.name, link: `${siteOf(c)}#book.${c.slug}` }, { user: u });
+              }
+            }
+            if (R.birthday && u.birthday && u.birthday === lp.date.slice(5) && u.auto.birthday !== lp.date.slice(0, 4) && lp.hour >= 9) {
+              u.auto.birthday = lp.date.slice(0, 4); changed = true;
+              autoSend(c, R.birthday, u.email, { name: u.name, link: `${siteOf(c)}#book.${c.slug}` }, { user: u });
+            }
+          }
+        }
+      }
+      return changed;
+    }
+    def('dispatch.automations', ['admin'], false, (ctx) => {
+      const c = ctx.company, since = now().getTime() - 30 * 86400e3;
+      const sent = {};
+      for (const m of db.messages) if (m.companyId === c.id && /^auto_/.test(m.kind || '') && new Date(m.at).getTime() >= since) sent[m.kind.slice(5)] = (sent[m.kind.slice(5)] || 0) + 1;
+      return { address: mkAddress(c), rules: autoCfg(c).map((r) => ({ ...r, sent30: sent[r.key] || 0, defSubject: AUTOMATIONS.find((x) => x.key === r.key).subject, defBody: AUTOMATIONS.find((x) => x.key === r.key).body })) };
+    });
+    def('dispatch.saveAutomation', ['admin'], true, (ctx, a) => {
+      const r = AUTOMATIONS.find((x) => x.key === a.key);
+      if (!r) fail('Automation not found.', 404);
+      const c = ctx.company; c.automations = c.automations || {};
+      const cur = c.automations[r.key] || {};
+      const next = { ...cur };
+      if ('on' in a) next.on = a.on === true || a.on === 'true';
+      if ('delay' in a && r.unit) {
+        const d = Math.round(num(a.delay, r.delay));
+        const lim = r.unit === 'm' ? [15, 1440] : r.unit === 'h' ? [1, 720] : [14, 730];
+        if (!(d >= lim[0] && d <= lim[1])) fail(`Choose between ${lim[0]} and ${lim[1]}.`);
+        next.delay = d;
+      }
+      if ('subject' in a) { const s = str(a.subject, 140).replace(/\s+/g, ' '); if (s.length < 3) fail('Enter the email subject.'); next.subject = s === r.subject ? '' : s; }
+      if ('body' in a) { const b = String(a.body == null ? '' : a.body).replace(/\r/g, '').trim().slice(0, 3000); if (b.length < 10) fail('Write the email text.'); next.body = b === r.body ? '' : b; }
+      if (next.on && r.marketing && !mkAddress(c)) fail('Add your business mailing address in Marketing first. The law requires it in marketing emails.');
+      c.automations[r.key] = next;
+      // Switching on never mails old records: anything already past its time is marked done.
+      if (next.on && !cur.on) {
+        const ms = now().getTime();
+        if (r.key === 'quote1' || r.key === 'quote2') for (const q of db.quotes) if (q.companyId === c.id && q.sentAt && ms - new Date(q.sentAt).getTime() > (next.delay || r.delay) * 3600e3) { q.auto = q.auto || {}; q.auto[r.key] = q.auto[r.key] || 'before'; }
+        if (r.key === 'unfinished') for (const o of db.opps || []) if (o.companyId === c.id && ms - new Date(o.updatedAt || o.createdAt).getTime() > (next.delay || r.delay) * 60e3) o.auto = { unfinished: 'before', ...(o.auto || {}) };
+      }
+      return autoCfg(c).find((x) => x.key === r.key);
+    });
+    def('dispatch.testAutomation', ['admin'], true, (ctx, a) => {
+      const r = autoCfg(ctx.company).find((x) => x.key === a.key);
+      if (!r) fail('Automation not found.', 404);
+      if (!emailOk(String(ctx.user.email || ''))) fail('Your login has no email address.');
+      const c = ctx.company;
+      const ok = autoSend(c, { ...r, subject: `[Test] ${r.subject}`, marketing: false }, ctx.user.email, { name: ctx.user.name, quote: `${c.refPrefix}-Q-0001`, link: `${siteOf(c)}#book.${c.slug}`, ride: 'SUV, Fri 10:00 AM, from your hotel to the airport' });
+      if (!ok) fail('Could not send the test.');
+      return { to: ctx.user.email };
+    });
+
+    // ---- Owner: follow-up email series to prospects ---------------------------
+    // After the owner's first email to a company from Sales, up to two follow-ups
+    // go out if nothing else was logged and the stage is still Contacted.
+    const SALES_SERIES = [
+      { days: 3, subject: 'Following up: free software for {company}', body: 'Hi {first},\n\nI wanted to follow up on my email about LimoRelay. It gives {company} an online booking page, a dispatch board and a driver app for free. You only pay 5 cents per text.\n\nWould 15 minutes this week work to show you?\n\n{me}\nLimoRelay' },
+      { days: 7, subject: 'Last note about LimoRelay', body: 'Hi {first},\n\nI will not keep filling your inbox. If you ever want free booking and dispatch software, or more rides from other companies in our network, just reply to this email.\n\nYou can also sign up yourself in 5 minutes at limorelay.com.\n\n{me}\nLimoRelay' },
+    ];
+    const seriesCfg = () => { const s = plat().salesSeries || {}; return { on: !!s.on, steps: SALES_SERIES.map((d, i) => ({ ...d, ...((s.steps || [])[i] || {}) })) }; };
+    function salesSeriesTick() {
+      const cfg = seriesCfg(); if (!cfg.on) return false;
+      let changed = false;
+      const ms = now().getTime();
+      const owner = db.users.find((u) => u.role === 'owner' && u.active !== false);
+      for (const p of db.prospects || []) {
+        if (!p.series || p.series.done || p.stage !== 'contacted' || !emailOk(p.email || '')) continue;
+        const start = new Date(p.series.start).getTime();
+        // Anything logged by hand after the first email means a person took over.
+        if ((p.activity || []).some((x) => new Date(x.at).getTime() > start + 1000 && x.by !== 'Automatic' && x.kind !== 'stage')) { p.series.done = true; changed = true; continue; }
+        const step = cfg.steps[p.series.step || 0];
+        if (!step) { p.series.done = true; changed = true; continue; }
+        if (ms - start < step.days * 86400e3) continue;
+        const first = String(p.contact || '').trim().split(/\s+/)[0] || 'there';
+        const fill = (t) => String(t).replace(/\{first\}/g, first).replace(/\{company\}/g, p.company).replace(/\{me\}/g, (owner && owner.name) || 'LimoRelay');
+        db.messages.unshift({ id: id('msg'), companyId: null, tripId: null, ref: '', at: now().toISOString(), recipient: p.email, channel: 'email', kind: 'prospect', metered: true, subject: fill(step.subject).slice(0, 140), body: fill(step.body),
+          ...(owner && emailOk(owner.email || '') ? { replyTo: owner.email } : {}) });
+        logProspect(p, 'Automatic', 'email', `Follow-up email ${(p.series.step || 0) + 1} sent: ${fill(step.subject)}`);
+        p.series.step = (p.series.step || 0) + 1; changed = true;
+      }
+      return changed;
+    }
+    def('owner.salesSeries', ['owner'], false, () => seriesCfg());
+    def('owner.saveSalesSeries', ['owner'], true, (ctx, a) => {
+      const steps = (Array.isArray(a.steps) ? a.steps : []).slice(0, SALES_SERIES.length).map((s, i) => {
+        const days = Math.round(num(s.days, SALES_SERIES[i].days));
+        if (!(days >= 1 && days <= 60)) fail('Choose 1 to 60 days.');
+        const subject = str(s.subject, 140), body = String(s.body || '').replace(/\r/g, '').trim().slice(0, 3000);
+        if (subject.length < 3 || body.length < 10) fail('Fill in each email subject and text.');
+        return { days, subject, body };
+      });
+      plat().salesSeries = { on: a.on === true || a.on === 'true', steps };
+      return seriesCfg();
+    });
     def('owner.plans', ['owner'], false, () => ({ plans: clone(PLANS), yearlyMonths: YEARLY_MONTHS, trialDays: TRIAL_DAYS, texts: textPlan().plans }));
     def('owner.companies', ['owner'], false, () => {
       const m = monthKey(now());
@@ -9260,6 +9439,8 @@
         if (purgeDeleted()) changed = true;
         if (marketingTick()) changed = true;
         if (crmDigestTick()) changed = true;
+        if (automationTick()) changed = true;
+        if (salesSeriesTick()) changed = true;
         if (changed) { syncFarmouts(); syncCredits(); meterTexts(); save(db); }
         return changed;
       },
