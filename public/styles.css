@@ -1209,3 +1209,7 @@ html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 .lcard:hover { border-color: var(--ink-3); }
 .lcard.dragging { opacity: .5; }
 @media (max-width: 640px) { .lboard { grid-template-columns: repeat(4, 78vw); scroll-snap-type: x mandatory; } .lcol { scroll-snap-align: start; } }
+
+/* Booking widget inside another website's frame (/embed). */
+html.embed .topbar, html.embed .demobar, html.embed .appfoot, html.embed .pgbackwrap, html.embed .bh-auth { display: none !important; }
+html.embed main#view { padding-top: 12px; }

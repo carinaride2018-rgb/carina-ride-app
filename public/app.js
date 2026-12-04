@@ -16,6 +16,24 @@
   // The demo build inlines the logo files; the live site loads them from icons/.
   const LOGO = window.LIMO_LOGOS || { light: 'icons/logo-light.svg', dark: 'icons/logo-dark.svg' };
   const DEMO = !!window.LIMO_DEMO;
+  // Inside another website's frame (the booking widget, served at /embed).
+  const EMBED = document.documentElement.dataset.embed === '1' || location.pathname === '/embed';
+  if (EMBED) {
+    document.documentElement.classList.add('embed');
+    // Tell the website how tall the page is, so an inline frame can fit it.
+    const tell = () => { const a = document.getElementById('app'); const h = a ? Math.ceil(a.getBoundingClientRect().height) : document.body.scrollHeight; try { parent.postMessage({ lrHeight: h }, '*'); } catch (e) { /* no parent */ } };
+    if (window.ResizeObserver) { const ro = new ResizeObserver(tell); ro.observe(document.body); const a = document.getElementById('app'); if (a) ro.observe(a); } setInterval(tell, 1500);
+  }
+  // Card pages (Stripe) can't open inside a frame: in the widget they open in a new tab.
+  function payGo(url) {
+    if (!EMBED) { location.href = url; return new Promise(() => {}); }
+    const w = window.open(url, '_blank', 'noopener');
+    if (!w) {
+      const m = openModal({ title: 'One more step', body: `<p>Open the secure card page to finish.</p><p><a class="btn primary" href="${esc(url)}" target="_blank" rel="noopener">Open the card page</a></p>` });
+      $$('a', m).forEach((a) => { a.onclick = () => setTimeout(closeModal, 300); });
+    }
+    return Promise.resolve();
+  }
   const C = window.LimoCore;
 
   // ---- Small helpers --------------------------------------------------------
@@ -207,6 +225,7 @@
 
   let session = null;
   try { session = JSON.parse(store.get('livery-session') || tabStore.get('livery-session') || 'null'); } catch (e) { session = null; }
+  if (EMBED) session = null; // the widget always books as a guest
   let seenInit = false, feedBusy = false, pushSynced = '';
   const setSession = (s) => {
     session = s; seenInit = false; pushSynced = '';
@@ -682,7 +701,7 @@
       <p class="note">${note}</p><div id="mb-err"></div></form>`;
     const addBtn = $('#mb-addcard', el);
     if (addBtn) addBtn.onclick = () => busy(addBtn, async () => {
-      if (stripe) { try { const r = await payApi('checkout', { kind: 'plancard' }); location.href = r.url; await new Promise(() => {}); } catch (err) { toast(err.message, true); } return; }
+      if (stripe) { try { const r = await payApi('checkout', { kind: 'plancard' }); await payGo(r.url); } catch (err) { toast(err.message, true); } return; }
       const m = openModal({ title: 'Card for your membership', body: cardForm('Demo: no card is charged. A card ending 0341 shows a decline.'), footer: '<button class="btn" type="button" data-close>Cancel</button><button class="btn brand" type="button" id="mb-save">Save card</button>' });
       $('[data-close]', m).onclick = closeModal;
       $('#mb-save', m).onclick = (e) => busy(e.currentTarget, async () => {
@@ -691,7 +710,7 @@
     });
     $$('[data-payinv]', el).forEach((b) => { b.onclick = () => busy(b, async () => {
       const inv = mb.invoices.find((i) => i.id === b.dataset.payinv);
-      if (stripe) { try { const r = await payApi('checkout', { kind: 'invoice', id: inv.id }); location.href = r.url; await new Promise(() => {}); } catch (err) { toast(err.message, true); } return; }
+      if (stripe) { try { const r = await payApi('checkout', { kind: 'invoice', id: inv.id }); await payGo(r.url); } catch (err) { toast(err.message, true); } return; }
       const m = openModal({ title: `Pay ${inv.number}`, body: `<div class="spread"><span class="muted">LimoRelay membership</span><b class="num" style="font-size:22px">${money(inv.total)}</b></div>${cardForm('Demo: no card is charged.')}`, footer: `<button class="btn" type="button" data-close>Not now</button><button class="btn brand" type="button" id="mb-pay">Pay ${money(inv.total)}</button>` });
       $('[data-close]', m).onclick = closeModal;
       $('#mb-pay', m).onclick = (e) => busy(e.currentTarget, async () => {
@@ -828,7 +847,9 @@
     return render2();
   }
   function render2() {
-    const route = location.hash.slice(1) || '';
+    let route = location.hash.slice(1) || '';
+    if (EMBED && !/^(book|request|quote|message)\./.test(route)) { history.replaceState(null, '', '#book.' + (route.split('.')[1] || '')); route = location.hash.slice(1); }
+    if (route.startsWith('message.')) return viewWebMessage(route.slice(8));
     document.title = DEFAULT_TITLE;
     if (route.startsWith('unsub.')) {
       // "Unsubscribe" from a marketing email.
@@ -1387,6 +1408,34 @@
       });
     };
   }
+  // "Send us a message" from the website widget: lands in the office Inbox and on the Leads board.
+  async function viewWebMessage(slug) {
+    current = null;
+    let info;
+    try { info = await api('public.company', { slug }); } catch (e) { const v = shell({}); v.innerHTML = `<div class="panel stack"><h2>Page unavailable</h2><p class="muted">${esc(e.message)}</p></div>`; return; }
+    const keep = session; session = { company: info.company, user: null };
+    const v = shell({ narrow: true });
+    session = keep;
+    document.documentElement.style.setProperty('--brand', info.company.color);
+    const n = info.company.name;
+    v.innerHTML = `<div class="stack"><div><h1 style="font-size:22px">Send ${esc(n)} a message</h1><p class="muted small">Questions about a ride, a price or an event. We answer by text or email.</p></div>
+      <form id="wm" class="panel stack" novalidate>
+        <label class="field"><span>Your name</span><input name="name" autocomplete="name"></label>
+        <div class="grid2"><label class="field"><span>Mobile</span><input name="phone" type="tel" autocomplete="tel" placeholder="(206) 555-0100"></label>
+          <label class="field"><span>Email</span><input name="email" type="email" autocomplete="email"></label></div>
+        <label class="field"><span>Message</span><textarea name="message" rows="4" maxlength="1000"></textarea></label>
+        ${smsConsent('wm-sms', n)}
+        <div id="wm-err"></div>
+        <div><button class="btn brand" type="submit">Send message</button></div></form></div>`;
+    $('#wm', v).onsubmit = (e) => {
+      e.preventDefault();
+      const f = formData(e.target);
+      busy($('button[type=submit]', e.target), async () => {
+        try { await api('public.webMessage', { slug, name: f.name, phone: f.phone, email: f.email, message: f.message, smsOk: !!f.smsOk }); $('#wm', v).outerHTML = `<div class="panel"><p class="ok"><b>Thank you, we got your message.</b> ${esc(n)} will get back to you soon${info.company.phone ? `. In a hurry? Call <a href="tel:${esc(info.company.phone)}">${esc(fmtPhone(info.company.phone))}</a>` : ''}.</p></div>`; }
+        catch (err) { showErr($('#wm-err', v), err); }
+      });
+    };
+  }
   async function viewCard(token) {
     current = null;
     let d;
@@ -1420,7 +1469,7 @@
         e.preventDefault();
         await busy($('button[type=submit]', f), async () => {
           try {
-            if (stripe) { const r = await payApi('checkout', { kind: 'card', token }); location.href = r.url; await new Promise(() => {}); }
+            if (stripe) { const r = await payApi('checkout', { kind: 'card', token }); await payGo(r.url); }
             d = await api('public.saveCard', { token, card: formData(f) });
             draw(d.failed ? '' : `Card saved.${d.fareCharged ? ` ${money(d.paid)} charged.` : ''}`);
           } catch (err) { showErr($('#cd-err', v), err); }
@@ -1458,7 +1507,7 @@
         e.preventDefault();
         await busy($('button[type=submit]', f), async () => {
           try {
-            if (stripe) { const r = await payApi('checkout', { kind: 'acctcard', token }); location.href = r.url; await new Promise(() => {}); }
+            if (stripe) { const r = await payApi('checkout', { kind: 'acctcard', token }); await payGo(r.url); }
             d = await api('public.saveAcctCard', { token, card: formData(f) });
             draw('Card saved. Thank you.');
           } catch (err) { showErr($('#ac-err', v), err); }
@@ -1501,7 +1550,7 @@
         e.preventDefault();
         await busy($('button[type=submit]', f), async () => {
           try {
-            if (stripe) { const r = await payApi('checkout', { kind: 'cinv', token }); location.href = r.url; await new Promise(() => {}); }
+            if (stripe) { const r = await payApi('checkout', { kind: 'cinv', token }); await payGo(r.url); }
             d = await api('public.payInvoice', { token, card: formData(f) });
             draw('Payment received. Thank you.');
           } catch (err) { showErr($('#ip-err', v), err); }
@@ -2021,7 +2070,7 @@
         e.preventDefault();
         await busy($('button[type=submit]', qc), async () => {
           try {
-            if (stripeCard) { const r = await payApi('checkout', { kind: 'quote', token }); location.href = r.url; await new Promise(() => {}); }
+            if (stripeCard) { const r = await payApi('checkout', { kind: 'quote', token }); await payGo(r.url); }
             q = await api('public.saveQuoteCard', { token, card: formData(qc) }); draw(); toast('Card saved.');
           } catch (err) { showErr($('#qc-err', v), err); }
         });
@@ -2034,7 +2083,7 @@
         const d = formData(f);
         await busy($('button[type=submit]', f), async () => {
           try {
-            if (stripeCard) { if (!String(d.name || '').trim()) throw new Error('Type your name to accept the quote.'); const r = await payApi('checkout', { kind: 'quote', token, name: d.name, phone: d.phone, smsOk: !!d.smsOk, agreeTerms: !!d.agreeTerms }); location.href = r.url; await new Promise(() => {}); }
+            if (stripeCard) { if (!String(d.name || '').trim()) throw new Error('Type your name to accept the quote.'); const r = await payApi('checkout', { kind: 'quote', token, name: d.name, phone: d.phone, smsOk: !!d.smsOk, agreeTerms: !!d.agreeTerms }); await payGo(r.url); }
             q = await api('public.acceptQuote', { token, name: d.name, phone: d.phone, smsOk: !!d.smsOk, agreeTerms: !!d.agreeTerms, card: cardOn ? { number: d.number, exp: d.exp } : null }); draw(); window.scrollTo(0, 0);
           } catch (err) { showErr($('#qa-err', v), err); }
         });
@@ -2722,7 +2771,7 @@
       ${info.company.aiPhone ? `<a class="aibox" href="tel:${esc(info.company.aiPhone)}"><span class="aibox-tag">AI agent</span><span class="aibox-text">Book, cancel or edit your bookings</span><b class="aibox-num">${esc(fmtPhone(info.company.aiPhone))}</b></a>` : ''}
       ${info.company.house ? `<section class="hero-house"><h1>Unparalleled chauffeur-driven service, nationwide</h1><p>Late-model cars and professional chauffeurs in cities across the US. See the price first. Enter the pickup time in the pickup city's local time.</p></section>` : ''}
       <div class="morelinks"><a class="eventlink" href="#request.${esc(slug)}"><b>Book your event</b><span class="small">Weddings, proms, corporate events and groups</span></a>
-      <a class="eventlink" href="#agent.${esc(slug)}" id="agent-link"><b>Agent sign-up or login</b><span class="small">Travel agents earn commission on every ride</span></a></div>
+      <a class="eventlink" href="${EMBED ? `${location.origin}/` : ``}#agent.${esc(slug)}" id="agent-link"${EMBED ? ` target="_blank" rel="noopener"` : ``}><b>Agent sign-up or login</b><span class="small">Travel agents earn commission on every ride</span></a></div>
       ${ret ? `<div class="note" id="bk-retnote">${ret.booked ? `A return for ${esc(ret.from)} is already booked. You can still book another ride below.` : `Return trip for ${esc(ret.from)}. Your details are filled in, with pickup and drop-off swapped. Choose the date and time.`}</div>` : ''}
       <div id="book-host"></div><div id="auth-host"></div>
       ${info.company.house ? `<section class="house-info">
@@ -2783,7 +2832,7 @@
       if (t.pay && t.pay.needsCard && info.company.payMode === 'stripe') {
         toast(`${bookedMsg(t)} Next, save your card.`);
         const r = await payApi('checkout', { kind: 'card', token: t.cardToken });
-        location.href = r.url; await new Promise(() => {});
+        await payGo(r.url);
       }
       return guestDone(t);
     }
@@ -3090,7 +3139,7 @@
         if (stripe) {
           box.innerHTML = `<p class="small muted">${k ? 'Add a new card to use instead of ' + esc(cardName(k)) + '.' : 'Save a card so booking is one tap.'} You enter it on a secure payment page; nothing is charged now.</p>
             <div class="row"><button class="btn brand" type="button" id="pf-stripe">${k ? 'Add new card' : 'Add a card'}</button>${k ? '<button class="btn" type="button" id="pf-keep">Keep current card</button>' : ''}</div><div id="pf-cerr"></div>`;
-          $('#pf-stripe', box).onclick = (e) => busy(e.currentTarget, async () => { try { const r = await payApi('checkout', { kind: 'mycard' }); location.href = r.url; await new Promise(() => {}); } catch (x) { showErr($('#pf-cerr', box), x); } });
+          $('#pf-stripe', box).onclick = (e) => busy(e.currentTarget, async () => { try { const r = await payApi('checkout', { kind: 'mycard' }); await payGo(r.url); } catch (x) { showErr($('#pf-cerr', box), x); } });
         } else {
           box.innerHTML = `<form id="pf-cform" class="stack" novalidate><p class="small muted">${k ? 'Enter the new card to use instead of ' + esc(cardName(k)) + '.' : 'Save a card so booking is one tap.'} Nothing is charged now.</p>
             <label class="field"><span>Card number</span><input name="number" class="mono" inputmode="numeric" autocomplete="cc-number" placeholder="4242 4242 4242 4242"></label>
@@ -3342,7 +3391,7 @@
       });
       $('[data-close]', m).onclick = closeModal;
       $('#pay-go', m).onclick = (e) => busy(e.currentTarget, async () => {
-        try { const r = await payApi('checkout', { kind: 'trip', id: t.id }); location.href = r.url; await new Promise(() => {}); } catch (err) { showErr($('#pay-err', m), err); }
+        try { const r = await payApi('checkout', { kind: 'trip', id: t.id }); await payGo(r.url); } catch (err) { showErr($('#pay-err', m), err); }
       });
       return;
     }
@@ -3890,7 +3939,7 @@
     if (t.pay && t.pay.needsCard && session.company && session.company.payMode === 'stripe') {
       toast(`${bookedMsg(t)} Next, save your card.`);
       const r = await payApi('checkout', { kind: 'card', token: t.cardToken });
-      location.href = r.url; await new Promise(() => {});
+      await payGo(r.url);
     }
   }
   const bookedMsg = (t) => (t.returnTrip ? `Booked ${t.ref} and the return ${t.returnTrip.ref}.` : `Booked. Reference ${t.ref}.`) + ((t.moreTrips || []).length ? ` Also booked: ${t.moreTrips.map((x) => x.ref).join(', ')}.` : '') + (t.landingTrip ? ` Your ride when you land is ${t.landingTrip.ref}.` : '') + (t.repeats ? ` It repeats ${t.repeats} more time${t.repeats === 1 ? '' : 's'}.` : '');
@@ -6840,6 +6889,9 @@
               <label class="field"><span>Email</span><input id="rs-email" name="email" value="${esc(s.company.email)}" ${ro}></label></div>
             <div class="field"><span>Your booking page</span><div class="row"><input class="input mono grow" id="rs-link" readonly value="${esc(link)}"><button class="btn" type="button" id="rs-copy">Copy</button><a class="btn" href="#book.${esc(s.company.slug)}">Open</a></div>
               <span class="hint">Link to this from your website, or embed it as a booking widget.</span></div>
+            ${(() => { const code = `<script src="${location.origin}/widget.js" data-company="${s.company.slug}" async></script>`; return `<div class="field"><span>Add booking to your website</span>
+              <div class="row"><input class="input mono grow" readonly value="${esc(code)}"><button class="btn" type="button" data-copyurl="${esc(code)}">Copy</button></div>
+              <span class="hint">Paste this code on your website, just before &lt;/body&gt;. It adds a "Book a ride" button and a "Send us a message" form. Messages come to your Inbox and Leads board.</span></div>`; })()}
             <div class="field"><span>Sign-in pages with your logo</span>
               <div class="row"><input class="input mono grow" readonly value="${esc(location.origin)}/#team.${esc(s.company.slug)}"><button class="btn" type="button" data-copyurl="${esc(location.origin)}/#team.${esc(s.company.slug)}">Copy</button><a class="btn" href="#team.${esc(s.company.slug)}" target="_blank" rel="noopener">Open</a></div>
               <span class="hint">For your dispatchers and chauffeurs.</span>
@@ -6925,13 +6977,13 @@
         if (sq) sq.onclick = () => busy(sq, async () => {
           try {
             if (s.company.payMode === 'demo') { const gp = await api('company.connectGateway', { kind: 'square' }); after(gp, "Square is connected. Customers' cards now go through Square."); return; }
-            const r = await payApi('sq-connect'); location.href = r.url; await new Promise(() => {});
+            const r = await payApi('sq-connect'); await payGo(r.url);
           } catch (err) { toast(err.message, true); }
         });
         const rk = $('#rs-gwreplace', box);
         if (rk) rk.onclick = () => { drawCards.replace = pick; drawCards(); };
         const sc = $('#rs-stripe', box);
-        if (sc) sc.onclick = () => busy(sc, async () => { try { const r = await payApi('connect'); location.href = r.url; await new Promise(() => {}); } catch (err) { toast(err.message, true); } });
+        if (sc) sc.onclick = () => busy(sc, async () => { try { const r = await payApi('connect'); await payGo(r.url); } catch (err) { toast(err.message, true); } });
       };
       drawCards();
       // HighLevel link: leads come in as quotes; booked, done and cancelled rides move the HighLevel quote.
@@ -6976,7 +7028,7 @@
         });
       };
       if (isAdmin) drawHl();
-      $$('[data-copyurl]', v).forEach((b) => { b.onclick = async () => { try { await navigator.clipboard.writeText(b.dataset.copyurl); toast('Link copied.'); } catch (e) { toast(b.dataset.copyurl, false, 9000); } }; });
+      $$('[data-copyurl]', v).forEach((b) => { b.onclick = async () => { try { await navigator.clipboard.writeText(b.dataset.copyurl); toast(b.dataset.copyurl.startsWith('<') ? 'Code copied.' : 'Link copied.'); } catch (e) { toast(b.dataset.copyurl, false, 9000); } }; });
       $('#rs-copy', v).onclick = async () => {
         const inp = $('#rs-link', v);
         try { await navigator.clipboard.writeText(inp.value); toast('Link copied.'); } catch (e) { inp.select(); toast('Press Ctrl+C or ⌘C to copy.'); }

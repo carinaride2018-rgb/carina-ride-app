@@ -2845,6 +2845,32 @@
       return t;
     }
     // Ride-text sign-up from the public #sms.<slug> page: records consent for the number.
+    // "Send us a message" on the website widget: an Inbox message (answer by
+    // text if they agreed to texts, else by email) and a card on the Leads board.
+    def('public.webMessage', 'public', true, (ctx, a) => {
+      const c = companyBySlug(a.slug);
+      const name = str(a.name, 80), phone = str(a.phone, 30), email = str(a.email, 120).toLowerCase(), text = str(a.message, 1000);
+      if (name.length < 2) fail('Enter your name.');
+      if (phoneKey(phone).length !== 10 && !emailOk(email)) fail('Enter your mobile number or email so we can answer.');
+      if (email && !emailOk(email)) fail('Check the email address.');
+      if (text.length < 2) fail('Type your message.');
+      const hour = now().getTime() - 3600e3;
+      if (inboxOf().filter((x) => x.companyId === c.id && x.web && new Date(x.at).getTime() > hour).length >= 60) fail('Too many messages right now. Please call us.', 429);
+      const key = phoneKey(phone);
+      const smsOk = a.smsOk === true || a.smsOk === 'true';
+      const at = now().toISOString();
+      if (key.length === 10) {
+        db.smsConsent = db.smsConsent || {};
+        if (smsOk) db.smsConsent[`${c.id}:${key}`] = { at, name, via: 'website message' };
+        inboxOf().unshift({ id: id('sms'), companyId: c.id, key, phone, dir: 'in', web: true, body: `[Website message${email ? ', ' + email : ''}${smsOk ? '' : ', did not agree to texts: answer by email or call'}] ${name}: ${text}`, at, tripId: null, ref: '' });
+      }
+      db.opps = db.opps || [];
+      const o = { id: id('opp'), companyId: c.id, createdAt: at, updatedAt: at, source: 'Website message', stage: 'new', name, phone, email: emailOk(email) ? email : '', what: text.slice(0, 200), value: 0,
+        notes: [{ id: id('on'), at, by: name, kind: 'note', text }] };
+      db.opps.push(o);
+      officeMail(c, null, 'web_message', `New message from your website.\n\nName: ${name}\n${phone ? `Mobile: ${phone}${smsOk ? ' (agreed to texts)' : ' (did not agree to texts)'}\n` : ''}${email ? `Email: ${email}\n` : ''}\n${text}\n\n${key.length === 10 ? 'Answer it in LimoRelay, Inbox.' : 'Answer by email.'} It is also on your Leads board.`);
+      return { ok: true };
+    });
     def('public.smsOptIn', 'public', true, (ctx, a) => {
       const c = companyBySlug(a.slug);
       const name = str(a.name, 80), key = phoneKey(a.phone);
