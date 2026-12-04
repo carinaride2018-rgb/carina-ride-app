@@ -2550,6 +2550,8 @@
       const seen = new Set();
       const lapsed = filter === 'lapsed' ? lapsedIds(c) : null;
       const tag = /^tag:/.test(filter || '') ? String(filter).slice(4).toLowerCase() : '';
+      const list = /^list:/.test(filter || '') ? (c.savedLists || []).find((x) => x.id === String(filter).slice(5)) : null;
+      const inList = list ? listMatcher(c, list) : null;
       return db.users.filter((u) => {
         if (u.companyId !== c.id || u.role !== 'customer' || u.agent || u.active === false || u.noMarketing) return false;
         const e = String(u.email || '').toLowerCase();
@@ -2557,6 +2559,7 @@
         if (filter === '12m' && !recent.has(u.id)) return false;
         if (filter === 'lapsed' && !lapsed.has(u.id)) return false;
         if (tag && !(u.tags || []).some((x) => x.toLowerCase() === tag)) return false;
+        if (/^list:/.test(filter || '') && !(inList && inList(u))) return false;
         seen.add(e); return true;
       });
     }
@@ -3560,6 +3563,7 @@
         address: mkAddress(c),
         tags: [...new Set(db.users.filter((u) => u.companyId === c.id && u.role === 'customer').flatMap((u) => u.tags || []))].sort().map((t) => ({ tag: t, count: mkAudience(c, 'tag:' + t).length })),
         sms: { all: mkAudience(c, 'all', 'sms').length, recent: mkAudience(c, '12m', 'sms').length, lapsed: mkAudience(c, 'lapsed', 'sms').length, tags: Object.fromEntries([...new Set(db.users.filter((u) => u.companyId === c.id && u.role === 'customer').flatMap((u) => u.tags || []))].map((t) => [t, mkAudience(c, 'tag:' + t, 'sms').length])), price: textPlan().perText || 0.05 },
+        lists: (c.savedLists || []).map((l) => ({ id: l.id, name: l.name, count: mkAudience(c, 'list:' + l.id).length, sms: mkAudience(c, 'list:' + l.id, 'sms').length })),
         audience: { all: mkAudience(c, 'all').length, recent: mkAudience(c, '12m').length, lapsed: mkAudience(c, 'lapsed').length, unsubscribed: db.users.filter((u) => u.companyId === c.id && u.role === 'customer' && u.noMarketing).length },
         seasons: SEASONS.map((sn) => { const last = mine.filter((x) => x.seasonKey === sn.key && x.status !== 'draft').sort((a, b) => String(b.sentAt || b.createdAt).localeCompare(String(a.sentAt || a.createdAt)))[0]; return { key: sn.key, name: sn.name, subject: sn.subject, body: sn.body, ...seasonNext(sn), lastSent: last ? (last.sentAt || last.createdAt) : null }; }).sort((a, b) => a.sendOn.localeCompare(b.sendOn)),
         campaigns: mine.slice().sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt))).map(campView),
@@ -3576,7 +3580,7 @@
       const subject = channel === 'sms' ? str(a.subject || a.name || 'Text message', 120) : str(a.subject, 120).replace(/\s+/g, ' '), body = String(a.body == null ? '' : a.body).replace(/\r/g, '').trim().slice(0, channel === 'sms' ? 300 : 4000);
       if (channel === 'email' && subject.length < 4) fail('Enter the email subject.');
       if (body.length < (channel === 'sms' ? 10 : 20)) fail(channel === 'sms' ? 'Write the text.' : 'Write the email text.');
-      const audience = ['12m', 'lapsed'].includes(a.audience) ? a.audience : /^tag:.{1,24}$/.test(a.audience || '') ? str(a.audience, 28) : 'all';
+      const audience = ['12m', 'lapsed'].includes(a.audience) ? a.audience : /^tag:.{1,24}$/.test(a.audience || '') ? str(a.audience, 28) : /^list:/.test(a.audience || '') && (ctx.company.savedLists || []).some((l) => 'list:' + l.id === a.audience) ? a.audience : 'all';
       let x = a.id ? db.campaigns.find((k) => k.id === a.id && k.companyId === ctx.company.id) : null;
       if (a.id && !x) fail('Campaign not found.', 404);
       if (x && x.status !== 'draft') fail('This campaign was already sent. Start a new one.');
@@ -6835,7 +6839,7 @@
       const lastTrip = trips.filter((t) => t.status !== 'cancelled').map((t) => t.pickupAt).sort().pop() || null;
       return { ...pubUser(u), hasLogin: !!u.passHash, discountPct: u.discountPct || 0, accountId: u.accountId || '', account: acc ? acc.name : '', notes: u.notes || '', trips: trips.length, spend: round2(done.reduce((s, t) => s + t.price.total, 0)), lastTrip,
         tags: u.tags || [], birthday: u.birthday || '', followUpOn: u.followUpOn || '', followUpNote: u.followUpNote || '', crmNotes: (u.crmNotes || []).length, noMarketing: !!u.noMarketing,
-        lapsed: lapsedSet.has(u.id), agent: !!u.agent };
+        lapsed: lapsedSet.has(u.id), agent: !!u.agent, fields: { ...(u.fields || {}) } };
     }); });
     // ---- Customer CRM (Dawit 2026-12-02) -------------------------------------
     // Tags, a follow-up date, a notes log and one timeline of trips, notes and
@@ -6893,6 +6897,7 @@
       if (!(d >= 0 && d <= 50)) fail('Account discount must be between 0 and 50%.');
       u.discountPct = round2(d); u.notes = str(a.notes, 300);
       if ('tags' in a) u.tags = cleanTags(a.tags);
+      if (a.fields && typeof a.fields === 'object') u.fields = cleanFieldValues(ctx.company, a.fields);
       if ('birthday' in a) { const b = str(a.birthday, 10); const m = b.match(/^(?:\d{4}-)?(\d{2})-(\d{2})$/); if (b && !m) fail('Choose the birthday.'); if (m) u.birthday = `${m[1]}-${m[2]}`; else delete u.birthday; }
       if ('followUpOn' in a) {
         const f = str(a.followUpOn, 10);
@@ -6902,6 +6907,75 @@
       if ('accountId' in a) { if (a.accountId) { ownAccount(ctx, a.accountId); u.accountId = a.accountId; } else delete u.accountId; }
       if (str(a.phone)) u.phone = str(a.phone, 30);
       return pubUser(u);
+    });
+
+    // ---- Custom fields and saved lists (CRM step 6) --------------------------
+    // The office adds its own customer fields (e.g. "Hotel", "Assistant's
+    // name", "Wedding date") and saves a filtered customer list to reuse,
+    // for example in Marketing.
+    const FIELD_TYPES = { text: 'Text', number: 'Number', date: 'Date', choice: 'Choice' };
+    function cleanFieldValues(c, vals) {
+      const out = {};
+      for (const f of c.customFields || []) {
+        const v = str(vals[f.id], 200);
+        if (!v) continue;
+        if (f.type === 'number' && !isFinite(Number(v))) fail(`${f.label}: enter a number.`);
+        if (f.type === 'date' && !dateOk(v)) fail(`${f.label}: choose a date.`);
+        if (f.type === 'choice' && !(f.options || []).includes(v)) fail(`${f.label}: choose one of the options.`);
+        out[f.id] = f.type === 'number' ? String(Number(v)) : v;
+      }
+      return out;
+    }
+    // Does a customer match a saved list? Same rules as the Customers page filters.
+    function listMatcher(c, l) {
+      const lapsedSet = l.show === 'lapsed' ? lapsedIds(c) : null;
+      const today = todayIn(c), q = String(l.q || '').toLowerCase();
+      const f = l.fieldId && (c.customFields || []).find((x) => x.id === l.fieldId);
+      return (u) => {
+        if (l.show === 'due' && !(u.followUpOn && u.followUpOn <= today)) return false;
+        if (l.show === 'lapsed' && !lapsedSet.has(u.id)) return false;
+        if (/^tag:/.test(l.show || '') && !(u.tags || []).includes(l.show.slice(4))) return false;
+        if (q) { const acc = u.accountId && db.accounts.find((x) => x.id === u.accountId); if (![u.name, u.email, u.phone, acc ? acc.name : '', (u.tags || []).join(' ')].join(' ').toLowerCase().includes(q)) return false; }
+        if (f) { const v = String((u.fields || {})[f.id] || '').toLowerCase(), want = String(l.fieldValue || '').toLowerCase(); if (want ? (f.type === 'choice' ? v !== want : !v.includes(want)) : !v) return false; }
+        return true;
+      };
+    }
+    def('dispatch.customFields', STAFF, false, (ctx) => ({ fields: clone(ctx.company.customFields || []), lists: clone(ctx.company.savedLists || []), types: FIELD_TYPES }));
+    def('dispatch.saveCustomFields', ['admin'], true, (ctx, a) => {
+      const list = Array.isArray(a.fields) ? a.fields.slice(0, 13) : [];
+      if (list.length > 12) fail('Up to 12 custom fields.');
+      const old = ctx.company.customFields || [], seen = new Set();
+      ctx.company.customFields = list.map((f) => {
+        const label = str(f && f.label, 40);
+        if (!label) fail('Give each field a name.');
+        if (seen.has(label.toLowerCase())) fail(`"${label}" is used twice.`);
+        seen.add(label.toLowerCase());
+        const type = FIELD_TYPES[f.type] ? f.type : 'text';
+        const options = type === 'choice' ? [...new Set((Array.isArray(f.options) ? f.options : String(f.options || '').split(',')).map((o) => str(o, 40)).filter(Boolean))].slice(0, 20) : [];
+        if (type === 'choice' && options.length < 2) fail(`${label}: enter at least 2 choices, separated by commas.`);
+        const keep = f.id && old.find((x) => x.id === f.id);
+        return { id: keep ? keep.id : id('cf'), label, type, options };
+      });
+      return { fields: clone(ctx.company.customFields) };
+    });
+    def('dispatch.saveList', STAFF, true, (ctx, a) => {
+      const c = ctx.company, name = str(a.name, 40);
+      if (name.length < 2) fail('Name the list.');
+      c.savedLists = c.savedLists || [];
+      if (c.savedLists.length >= 30 && !a.id) fail('Up to 30 saved lists. Delete one first.');
+      const show = ['', 'due', 'lapsed'].includes(a.show || '') || /^tag:.{1,24}$/.test(a.show || '') ? str(a.show, 28) : '';
+      const fieldId = a.fieldId && (c.customFields || []).some((f) => f.id === a.fieldId) ? a.fieldId : '';
+      const l = { id: id('sl'), name, show, q: str(a.q, 60), fieldId, fieldValue: fieldId ? str(a.fieldValue, 60) : '', by: ctx.user.name, at: now().toISOString() };
+      if (!l.show && !l.q && !l.fieldId) fail('Choose a filter first, then save it as a list.');
+      if (c.savedLists.some((x) => x.name.toLowerCase() === name.toLowerCase())) fail('A list with that name already exists.');
+      c.savedLists.push(l);
+      return clone(l);
+    });
+    def('dispatch.deleteList', STAFF, true, (ctx, a) => {
+      const c = ctx.company, l = (c.savedLists || []).find((x) => x.id === a.id);
+      if (!l) fail('List not found.', 404);
+      c.savedLists = c.savedLists.filter((x) => x !== l);
+      return { ok: true };
     });
 
     // Drivers

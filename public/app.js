@@ -5609,7 +5609,7 @@
         $$('[data-del]', v).forEach((b) => { b.onclick = async () => { try { await api('marketing.remove', { id: b.dataset.del }); toast('Draft deleted.'); refresh(); } catch (err) { toast(err.message, true); } }; });
         $$('[data-stop]', v).forEach((b) => { b.onclick = async () => { try { await api('marketing.remove', { id: b.dataset.stop }); toast('Stopped. No more emails go out for this campaign.'); refresh(); } catch (err) { toast(err.message, true); } }; });
         drawAutos($('#mk-auto', v));
-        if (pendingMk) { const aud = pendingMk.audience; pendingMk = null; editor(d, { seasonKey: 'custom', name: aud === 'lapsed' ? 'We miss you' : `Email to ${aud.slice(4)} customers`, subject: aud === 'lapsed' ? `We miss you at ${session.company.name}` : `News from ${session.company.name}`, body: aud === 'lapsed' ? `Hi {first},\n\nIt has been a while since your last ride with us. We would love to drive you again.\n\nBook your next ride online or call us at {phone}.\n\n${session.company.name}` : `Hi {first},\n\n\n\n${session.company.name}`, audience: aud }); }
+        if (pendingMk) { const pm = pendingMk, aud = pendingMk.audience; pendingMk = null; editor(d, { seasonKey: 'custom', name: aud === 'lapsed' ? 'We miss you' : aud.startsWith('list:') ? `Email to ${pm.listName || 'saved list'}` : `Email to ${aud.slice(4)} customers`, subject: aud === 'lapsed' ? `We miss you at ${session.company.name}` : `News from ${session.company.name}`, body: aud === 'lapsed' ? `Hi {first},\n\nIt has been a while since your last ride with us. We would love to drive you again.\n\nBook your next ride online or call us at {phone}.\n\n${session.company.name}` : `Hi {first},\n\n\n\n${session.company.name}`, audience: aud }); }
         if (done.some((x) => x.status === 'sending')) setTimeout(() => { if (document.body.contains(v) && $('#mk-addr', v)) refresh(); }, 15000);
       }
       async function drawAutos(box) {
@@ -5641,8 +5641,8 @@
         const sms = c.channel === 'sms';
         const S = d.sms || { all: 0, recent: 0, lapsed: 0, tags: {}, price: 0.05 };
         const aud = sms
-          ? [['all', `All customers who agreed to texts (${S.all})`], ['12m', `Agreed to texts and booked in the last 12 months (${S.recent})`], ['lapsed', `Agreed to texts, not booked in 90 days (${S.lapsed})`], ...(d.tags || []).map((t) => ['tag:' + t.tag, `Tagged ${t.tag}, agreed to texts (${S.tags[t.tag] || 0})`])]
-          : [['all', `All customers with an email (${d.audience.all})`], ['12m', `Customers who booked in the last 12 months (${d.audience.recent})`], ['lapsed', `Customers not booked in 90 days (${d.audience.lapsed})`], ...(d.tags || []).map((t) => ['tag:' + t.tag, `Customers tagged ${t.tag} (${t.count})`])];
+          ? [['all', `All customers who agreed to texts (${S.all})`], ['12m', `Agreed to texts and booked in the last 12 months (${S.recent})`], ['lapsed', `Agreed to texts, not booked in 90 days (${S.lapsed})`], ...(d.tags || []).map((t) => ['tag:' + t.tag, `Tagged ${t.tag}, agreed to texts (${S.tags[t.tag] || 0})`]), ...(d.lists || []).map((l) => ['list:' + l.id, `List ${l.name}, agreed to texts (${l.sms})`])]
+          : [['all', `All customers with an email (${d.audience.all})`], ['12m', `Customers who booked in the last 12 months (${d.audience.recent})`], ['lapsed', `Customers not booked in 90 days (${d.audience.lapsed})`], ...(d.tags || []).map((t) => ['tag:' + t.tag, `Customers tagged ${t.tag} (${t.count})`]), ...(d.lists || []).map((l) => ['list:' + l.id, `List ${l.name} (${l.count})`])];
         const m = openModal({ title: sms ? (c.name || 'Text message') : c.name, wide: true, body: `<form id="mk-form" class="stack" novalidate>
             <input type="hidden" name="channel" value="${sms ? 'sms' : 'email'}">
             ${sms ? `<div class="note small">Texts go only to customers who ticked the text messages box when they booked, and never to anyone who texted STOP. "${esc(session.company.name)}:" goes at the start and "Reply STOP to opt out." at the end. Each text costs $${Number(S.price).toFixed(2)}.</div>
@@ -6598,33 +6598,83 @@
         const sv = $('#agf-save', m); if (sv) sv.onclick = (e) => busy(e.currentTarget, async () => { const f = formData($('#agf', m)); try { await api('dispatch.saveAgent', { id: a.id, ...f }); closeModal(); toast('Agent saved.'); redraw(); } catch (err) { showErr($('#agf-err', m), err); } });
       }; });
     }
-    let custF = { q: '', show: '' };
+    let custF = { q: '', show: '', fieldId: '', fieldValue: '', list: '' };
+    // Custom customer fields: the office names its own (Hotel, Assistant, Wedding date).
+    function fieldsModal(cur, done) {
+      let rows = cur.map((f) => ({ ...f, options: (f.options || []).join(', ') }));
+      const TY = { text: 'Text', number: 'Number', date: 'Date', choice: 'Choice (pick one)' };
+      const m = openModal({ title: 'Custom fields', wide: true, body: `<div class="stack"><p class="small muted">Extra details you keep on each customer, for example Hotel, Assistant's name or Wedding date. They show in the customer window and you can filter and save lists by them. Up to 12.</p><div id="fl-rows" class="stack"></div><div><button class="btn sm" type="button" id="fl-add">Add a field</button></div><div id="fl-err"></div></div>`,
+        footer: '<button class="btn" type="button" data-close>Cancel</button><button class="btn primary" type="button" id="fl-save">Save</button>' });
+      const read = () => { rows = $$('[data-fr]', m).map((r, i) => ({ id: rows[i].id, label: $('[data-k=label]', r).value, type: $('[data-k=type]', r).value, options: $('[data-k=options]', r).value })); };
+      const draw = () => {
+        $('#fl-rows', m).innerHTML = rows.map((f, i) => `<div class="row" data-fr="${i}" style="gap:8px;flex-wrap:wrap;align-items:flex-end">
+          <label class="field" style="flex:1;min-width:160px"><span>Name</span><input data-k="label" maxlength="40" value="${esc(f.label || '')}"></label>
+          <label class="field" style="width:170px"><span>Type</span><select data-k="type">${Object.entries(TY).map(([k, l]) => `<option value="${k}" ${f.type === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+          <label class="field" style="flex:1;min-width:180px" ${f.type === 'choice' ? '' : 'hidden'}><span>Choices, separated by commas</span><input data-k="options" value="${esc(f.options || '')}" placeholder="Bride, Groom, Planner"></label>
+          <button class="btn sm danger" type="button" data-rm="${i}">Remove</button></div>`).join('') || '<p class="small faint">No custom fields yet.</p>';
+        $$('[data-k=type]', m).forEach((sel) => { sel.onchange = () => { read(); draw(); }; });
+        $$('[data-rm]', m).forEach((b) => { b.onclick = () => { read(); rows.splice(Number(b.dataset.rm), 1); draw(); }; });
+      };
+      draw();
+      $('[data-close]', m).onclick = closeModal;
+      $('#fl-add', m).onclick = () => { read(); if (rows.length >= 12) return toast('Up to 12 custom fields.', true); rows.push({ label: '', type: 'text', options: '' }); draw(); const ins = $$('[data-k=label]', m); ins[ins.length - 1].focus(); };
+      $('#fl-save', m).onclick = (e) => busy(e.currentTarget, async () => { read(); try { await api('dispatch.saveCustomFields', { fields: rows }); closeModal(); toast('Custom fields saved.'); done && done(); } catch (err) { showErr($('#fl-err', m), err); } });
+    }
     async function customerList(v, redraw) {
-      let list, accounts;
-      try { [list, accounts] = await Promise.all([api('dispatch.customers'), api('dispatch.accounts')]); } catch (e) { return showErr(v, e); }
+      let list, accounts, cfx;
+      try { [list, accounts, cfx] = await Promise.all([api('dispatch.customers'), api('dispatch.accounts'), api('dispatch.customFields')]); } catch (e) { return showErr(v, e); }
+      const fields = cfx.fields, lists = cfx.lists;
+      const fieldOf = (fid) => fields.find((f) => f.id === fid);
+      if (custF.fieldId && !fieldOf(custF.fieldId)) { custF.fieldId = ''; custF.fieldValue = ''; }
+      const fieldOk = (c, fid, want) => { const f = fieldOf(fid); if (!f) return true; const val = String((c.fields || {})[f.id] || '').toLowerCase(); want = String(want || '').toLowerCase(); return want ? (f.type === 'choice' ? val === want : val.includes(want)) : !!val; };
+      const fieldText = (f, val) => f.type === 'date' && val ? fmtDate(val + 'T12:00:00') : val;
       list.sort((a, b) => (b.lastTrip || '').localeCompare(a.lastTrip || ''));
       const today = new Date().toLocaleDateString('en-CA', { timeZone: TZ });
       const isDue = (c) => c.followUpOn && c.followUpOn <= today;
       const allTags = [...new Set(list.flatMap((c) => c.tags || []))].sort();
       const dayOf = (x) => new Date(x + 'T12:00:00').toLocaleDateString([], { month: 'short', day: 'numeric' });
-      const showOk = (c) => !custF.show || (custF.show === 'due' ? isDue(c) : custF.show === 'lapsed' ? c.lapsed : (c.tags || []).includes(custF.show.slice(4)));
-      const q = custF.q.toLowerCase();
-      const shown = list.filter((c) => showOk(c) && (!q || [c.name, c.email, c.phone, c.account, (c.tags || []).join(' ')].join(' ').toLowerCase().includes(q)));
-      const chip = (key, label, n) => `<button type="button" data-show="${esc(key)}" aria-pressed="${custF.show === key}">${esc(label)}${n != null ? ` (${n})` : ''}</button>`;
-      const groupable = isAdmin && (custF.show === 'lapsed' || custF.show.startsWith('tag:'));
+      const showOk = (c, show) => !show || (show === 'due' ? isDue(c) : show === 'lapsed' ? c.lapsed : (c.tags || []).includes(show.slice(4)));
+      const matches = (c, F) => { const q = String(F.q || '').toLowerCase(); return showOk(c, F.show) && (!q || [c.name, c.email, c.phone, c.account, (c.tags || []).join(' ')].join(' ').toLowerCase().includes(q)) && (!F.fieldId || fieldOk(c, F.fieldId, F.fieldValue)); };
+      const shown = list.filter((c) => matches(c, custF));
+      const activeList = custF.list && lists.find((l) => l.id === custF.list);
+      if (custF.list && !activeList) custF.list = '';
+      const chip = (key, label, n) => `<button type="button" data-show="${esc(key)}" aria-pressed="${!custF.list && custF.show === key}">${esc(label)}${n != null ? ` (${n})` : ''}</button>`;
+      const filtered = !!(custF.show || custF.q || custF.fieldId);
+      const groupable = isAdmin && (activeList || custF.show === 'lapsed' || custF.show.startsWith('tag:'));
+      const fsel = fieldOf(custF.fieldId);
       v.innerHTML = `<div class="pagehead"><div class="stack" style="gap:4px"><h1>Customers</h1><p class="muted">People who booked online, plus passengers added by phone with an email. Open one to see their trips, add notes and tags, or set a follow-up.</p></div>
-          <div class="row"><button class="btn" type="button" id="cu-sendall">Email login to customers without one</button><a class="btn" href="#book.${esc(session.company.slug)}">Open your booking page</a></div></div>
-        <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:8px"><input class="input" id="cu-q" placeholder="Search name, email, phone or tag" value="${esc(custF.q)}" style="flex:1;min-width:200px"></div>
-        <div class="subtabs" style="margin-bottom:12px">${chip('', 'All', list.length)}${chip('due', 'Follow up today', list.filter(isDue).length)}${chip('lapsed', 'Not booked in 90 days', list.filter((c) => c.lapsed).length)}${allTags.map((t) => chip('tag:' + t, t, list.filter((c) => (c.tags || []).includes(t)).length)).join('')}</div>
-        ${groupable ? `<div class="note spread" style="margin-bottom:12px"><span class="small">${custF.show === 'lapsed' ? 'Win them back: send these customers an email with a reason to book again.' : `Send an email to every customer tagged ${esc(custF.show.slice(4))}.`}</span><button class="btn sm primary" type="button" id="cu-mail">Email these customers</button></div>` : ''}
-        <div class="tablewrap"><table><thead><tr><th>Name</th><th>Tags</th><th>Company account</th><th>Email</th><th>Phone</th><th>Follow up</th><th class="r">Trips</th><th class="r">Spent</th><th>Last trip</th><th></th></tr></thead><tbody>
-        ${shown.map((c) => `<tr class="click" data-id="${c.id}"><td><b>${esc(c.name)}</b>${c.discountPct ? `<br><span class="small faint">${c.discountPct}% discount</span>` : ''}</td><td>${(c.tags || []).map((t) => `<span class="pill off">${esc(t)}</span>`).join(' ')}</td><td class="small">${esc(c.account)}</td><td class="mono small">${esc(c.email)}</td><td class="mono small">${esc(c.phone)}</td>
+          <div class="row">${isAdmin ? '<button class="btn" type="button" id="cu-fields">Custom fields</button>' : ''}<button class="btn" type="button" id="cu-sendall">Email login to customers without one</button><a class="btn" href="#book.${esc(session.company.slug)}">Open your booking page</a></div></div>
+        <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:8px"><input class="input" id="cu-q" placeholder="Search name, email, phone or tag" value="${esc(custF.q)}" style="flex:1;min-width:200px">
+          ${fields.length ? `<select class="input" id="cu-ff" style="width:auto" aria-label="Filter by field"><option value="">Any field</option>${fields.map((f) => `<option value="${f.id}" ${custF.fieldId === f.id ? 'selected' : ''}>${esc(f.label)}</option>`).join('')}</select>
+          ${fsel ? (fsel.type === 'choice' ? `<select class="input" id="cu-fv" style="width:auto"><option value="">Has any value</option>${fsel.options.map((o) => `<option ${custF.fieldValue === o ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>` : `<input class="input" id="cu-fv" style="width:180px" placeholder="Contains (blank: any value)" value="${esc(custF.fieldValue)}">`) : ''}` : ''}</div>
+        <div class="subtabs" style="margin-bottom:12px">${chip('', 'All', list.length)}${chip('due', 'Follow up today', list.filter(isDue).length)}${chip('lapsed', 'Not booked in 90 days', list.filter((c) => c.lapsed).length)}${allTags.map((t) => chip('tag:' + t, t, list.filter((c) => (c.tags || []).includes(t)).length)).join('')}
+          ${lists.map((l) => `<button type="button" data-list="${l.id}" aria-pressed="${custF.list === l.id}" title="Saved list">★ ${esc(l.name)} (${list.filter((c) => matches(c, l)).length})</button>`).join('')}</div>
+        ${activeList || filtered ? `<div class="note spread" style="margin-bottom:12px"><span class="small">${activeList ? `Saved list <b>${esc(activeList.name)}</b>: ${shown.length} customer${shown.length === 1 ? '' : 's'}. It updates by itself as customers change.` : custF.show === 'lapsed' ? 'Win them back: send these customers an email with a reason to book again.' : custF.show.startsWith('tag:') ? `Send an email to every customer tagged ${esc(custF.show.slice(4))}.` : `${shown.length} customer${shown.length === 1 ? '' : 's'} match. Save this filter as a list to use it again or email it from Marketing.`}</span>
+          <div class="row">${activeList ? '<button class="btn sm" type="button" id="cu-dellist">Delete list</button>' : '<button class="btn sm" type="button" id="cu-savelist">Save as a list</button>'}${groupable ? '<button class="btn sm primary" type="button" id="cu-mail">Email these customers</button>' : ''}</div></div>` : ''}
+        <div class="tablewrap"><table><thead><tr><th>Name</th><th>Tags</th>${fields.length ? '<th>Details</th>' : ''}<th>Company account</th><th>Email</th><th>Phone</th><th>Follow up</th><th class="r">Trips</th><th class="r">Spent</th><th>Last trip</th><th></th></tr></thead><tbody>
+        ${shown.map((c) => `<tr class="click" data-id="${c.id}"><td><b>${esc(c.name)}</b>${c.discountPct ? `<br><span class="small faint">${c.discountPct}% discount</span>` : ''}</td><td>${(c.tags || []).map((t) => `<span class="pill off">${esc(t)}</span>`).join(' ')}</td>${fields.length ? `<td class="small">${fields.filter((f) => (c.fields || {})[f.id]).map((f) => `<span class="faint">${esc(f.label)}:</span> ${esc(fieldText(f, c.fields[f.id]))}`).join('<br>')}</td>` : ''}<td class="small">${esc(c.account)}</td><td class="mono small">${esc(c.email)}</td><td class="mono small">${esc(c.phone)}</td>
           <td class="small">${c.followUpOn ? `<b class="${isDue(c) ? 'bad' : ''}">${esc(dayOf(c.followUpOn))}</b>${c.followUpNote ? `<br><span class="muted">${esc(c.followUpNote)}</span>` : ''}` : ''}</td><td class="r num">${c.trips}</td><td class="r num">${money(c.spend)}</td><td class="small">${c.lastTrip ? esc(fmtDate(c.lastTrip)) : '—'}</td><td><button class="btn sm" type="button" data-delcust="${c.id}">Delete</button></td></tr>`).join('') || `<tr><td colspan="10" class="faint">${list.length ? 'No customer matches.' : 'No customers yet.'}</td></tr>`}
         </tbody></table></div>`;
       const qi = $('#cu-q', v);
       qi.oninput = () => { custF.q = qi.value; const pos = qi.selectionStart; customerList(v, redraw).then(() => { const n = $('#cu-q', v); if (n) { n.focus(); n.setSelectionRange(pos, pos); } }); };
-      $$('[data-show]', v).forEach((b) => { b.onclick = () => { custF.show = b.dataset.show; customerList(v, redraw); }; });
-      const cm = $('#cu-mail', v); if (cm) cm.onclick = () => { pendingMk = { audience: custF.show }; go2('marketing'); };
+      $$('[data-show]', v).forEach((b) => { b.onclick = () => { custF = { ...custF, show: b.dataset.show, list: '' }; customerList(v, redraw); }; });
+      $$('[data-list]', v).forEach((b) => { b.onclick = () => { const l = lists.find((x) => x.id === b.dataset.list); custF = { q: l.q || '', show: l.show || '', fieldId: l.fieldId || '', fieldValue: l.fieldValue || '', list: l.id }; customerList(v, redraw); }; });
+      const ff = $('#cu-ff', v); if (ff) ff.onchange = () => { custF = { ...custF, fieldId: ff.value, fieldValue: '', list: '' }; customerList(v, redraw); };
+      const fv = $('#cu-fv', v);
+      if (fv) { if (fv.tagName === 'SELECT') fv.onchange = () => { custF = { ...custF, fieldValue: fv.value, list: '' }; customerList(v, redraw); };
+        else fv.onchange = () => { custF = { ...custF, fieldValue: fv.value, list: '' }; customerList(v, redraw); }; }
+      const cm = $('#cu-mail', v); if (cm) cm.onclick = () => { pendingMk = { audience: activeList ? 'list:' + activeList.id : custF.show, listName: activeList ? activeList.name : '' }; go2('marketing'); };
+      const svl = $('#cu-savelist', v);
+      if (svl) svl.onclick = () => {
+        const m = openModal({ title: 'Save as a list', body: `<form id="sl-f" class="stack" novalidate><label class="field"><span>List name</span><input name="name" maxlength="40" placeholder="VIP wedding clients" autofocus></label><p class="small muted">The list keeps these filters, so new customers who match join it by themselves. Admins can email it from Marketing.</p><div id="sl-err"></div></form>`,
+          footer: '<button class="btn" type="button" data-close>Cancel</button><button class="btn primary" type="button" id="sl-save">Save list</button>' });
+        $('[data-close]', m).onclick = closeModal;
+        const save = (e) => busy($('#sl-save', m), async () => { try { const l = await api('dispatch.saveList', { name: $('[name=name]', m).value, show: custF.show, q: custF.q, fieldId: custF.fieldId, fieldValue: custF.fieldValue }); custF.list = l.id; closeModal(); toast(`List "${l.name}" saved.`); customerList(v, redraw); } catch (err) { showErr($('#sl-err', m), err); } });
+        $('#sl-save', m).onclick = save; $('#sl-f', m).onsubmit = (e) => { e.preventDefault(); save(); };
+      };
+      const dll = $('#cu-dellist', v);
+      if (dll) dll.onclick = () => busy(dll, async () => { if (!confirm(`Delete the list "${activeList.name}"? The customers stay.`)) return; try { await api('dispatch.deleteList', { id: activeList.id }); custF = { q: '', show: '', fieldId: '', fieldValue: '', list: '' }; toast('List deleted.'); customerList(v, redraw); } catch (err) { toast(err.message, true); } });
+      const cfb = $('#cu-fields', v); if (cfb) cfb.onclick = () => fieldsModal(fields, () => customerList(v, redraw));
       // Without email switched on, show the links so the office can send them.
       const custLoginDone = (r) => {
         if (!r.sent.length) return toast('Everyone with an email already has a login.');
@@ -6659,6 +6709,7 @@
               <label class="field"><span>What to do then</span><input id="cf-fun" name="followUpNote" maxlength="200" value="${esc(c.followUpNote || '')}" placeholder="Ask about their New Year's party"></label></div>
             <div class="grid2"><label class="field"><span>Books for company account</span><select id="cf-acct" name="accountId"><option value="">None</option>${accounts.map((a) => `<option value="${a.id}" ${c.accountId === a.id ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></label>
               <label class="field"><span>Account discount (%)</span><input id="cf-disc" name="discountPct" type="number" min="0" max="50" step="0.5" value="${c.discountPct}"><span class="hint">Taken off every new booking for this customer.</span></label></div>
+            ${fields.length ? `<div class="grid2">${fields.map((f) => { const val = (c.fields || {})[f.id] || ''; return `<label class="field"><span>${esc(f.label)}</span>${f.type === 'choice' ? `<select data-cf="${f.id}"><option value="">—</option>${f.options.map((o) => `<option ${val === o ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>` : `<input data-cf="${f.id}" type="${f.type === 'number' ? 'number' : f.type === 'date' ? 'date' : 'text'}" value="${esc(val)}" maxlength="200">`}</label>`; }).join('')}</div>` : ''}
             <label class="field"><span>Notes for drivers and office</span><textarea id="cf-notes" name="notes" rows="2">${esc(c.notes)}</textarea></label>
             <div id="cf-err"></div></form>
             <section class="stack" style="margin-top:18px;gap:8px"><h3 style="margin:0">History</h3>
@@ -6688,7 +6739,7 @@
         $('#cf-del', m).onclick = async () => { if (await delCust(c)) closeModal(); };
         const cl = $('#cf-login', m);
         if (cl) cl.onclick = () => busy(cl, async () => { try { custLoginDone(await api('dispatch.sendCustomerLogin', { id: c.id })); } catch (err) { showErr($('#cf-err', m), err); } });
-        $('#cf-save', m).onclick = (e) => busy(e.currentTarget, async () => { try { await api('dispatch.saveCustomer', { ...formData($('#cf', m)), id: c.id }); closeModal(); toast('Customer saved.'); redraw(); } catch (err) { showErr($('#cf-err', m), err); } });
+        $('#cf-save', m).onclick = (e) => busy(e.currentTarget, async () => { try { await api('dispatch.saveCustomer', { ...formData($('#cf', m)), id: c.id, ...(fields.length ? { fields: Object.fromEntries($$('[data-cf]', m).map((i) => [i.dataset.cf, i.value])) } : {}) }); closeModal(); toast('Customer saved.'); redraw(); } catch (err) { showErr($('#cf-err', m), err); } });
       }; });
       if (pendingCust) { const r = $(`tr[data-id="${pendingCust}"]`, v); pendingCust = null; if (r) { r.scrollIntoView({ block: 'center' }); r.click(); } }
     }
