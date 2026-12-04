@@ -18,7 +18,16 @@
   var color = me.getAttribute('data-color') || '#111111';
   var label = me.getAttribute('data-text') || 'Book a ride';
   var withMsg = me.getAttribute('data-message') !== 'off';
-  var src = function (what) { return base + '/embed#' + what + '.' + encodeURIComponent(slug); };
+  // Pass along where the visitor came from, so the company's Reports can show it.
+  var from = (function () {
+    var q = new URLSearchParams(location.search), out = new URLSearchParams();
+    ['utm_source', 'utm_medium', 'utm_campaign', 'gclid', 'gbraid', 'wbraid', 'fbclid'].forEach(function (k) { if (q.get(k)) out.set('lr_' + k, q.get(k).slice(0, 100)); });
+    var ref = ''; try { ref = document.referrer ? new URL(document.referrer).hostname : ''; } catch (e) { ref = ''; }
+    if (ref && ref !== location.hostname) out.set('lr_ref', ref);
+    out.set('lr_site', location.hostname);
+    return out.toString();
+  })();
+  var src = function (what) { return base + '/embed?' + from + '#' + what + '.' + encodeURIComponent(slug); };
 
   var css = '.lrw-btn{position:fixed;right:18px;bottom:18px;z-index:2147482990;padding:13px 20px;border:0;border-radius:999px;background:' + color + ';color:#fff;font:600 15px/1 system-ui,-apple-system,"Segoe UI",Arial,sans-serif;cursor:pointer;box-shadow:0 8px 22px rgba(0,0,0,.28)}' +
     '.lrw-ov{position:fixed;inset:0;z-index:2147482999;background:rgba(0,0,0,.5);display:none;align-items:center;justify-content:center;padding:12px}' +

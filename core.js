@@ -2867,6 +2867,7 @@
       db.opps = db.opps || [];
       const o = { id: id('opp'), companyId: c.id, createdAt: at, updatedAt: at, source: 'Website message', stage: 'new', name, phone, email: emailOk(email) ? email : '', what: text.slice(0, 200), value: 0,
         notes: [{ id: id('on'), at, by: name, kind: 'note', text }] };
+      { const src = cleanSrc(a.src); if (src) o.src = src; }
       db.opps.push(o);
       officeMail(c, null, 'web_message', `New message from your website.\n\nName: ${name}\n${phone ? `Mobile: ${phone}${smsOk ? ' (agreed to texts)' : ' (did not agree to texts)'}\n` : ''}${email ? `Email: ${email}\n` : ''}\n${text}\n\n${key.length === 10 ? 'Answer it in LimoRelay, Inbox.' : 'Answer by email.'} It is also on your Leads board.`);
       return { ok: true };
@@ -3237,6 +3238,7 @@
       const reps = bookRepeats(ctx.company, a.booking || {}, plan, t, r, ctx.user, 'online', ctx.user.name);
       if (cash) for (const x of [t, r, lt, ...more, ...reps]) if (x) payCash(x);
       if (agent) agentBooked(ctx, [t, r, lt, ...more, ...reps].filter(Boolean), payByPassenger);
+      else { const src = cleanSrc(a.src); if (src) for (const x of [t, r, lt, ...more, ...reps]) if (x) x.src = src; }
       payStep(t); if (r) payStep(r); if (lt) payStep(lt); more.forEach(payStep); reps.forEach(payStep);
       // Remember how they like to ride for next time (an agent's clients differ).
       if (!agent) ctx.user.prefs = { ...b.prefs, signName: b.signName || (ctx.user.prefs && ctx.user.prefs.signName) || '' };
@@ -4698,6 +4700,7 @@
         const b = cleanBooking(c, { ...l, passengers: splitPax(l.passengers, l.count, i), passengerName: q.contact.name + (l.count > 1 ? ` (car ${i + 1} of ${l.count})` : ''), passengerPhone: l.phone || q.contact.phone, passengerEmail: q.contact.email, ...(!l.phone && 'smsOk' in q.contact ? { smsOk: q.contact.smsOk } : {}), notes: [`Quote ${q.number}${label ? ` (${label})` : ''}`, l.notes].filter(Boolean).join('. ') }, { allowPast: false });
         const t = newTrip(c, b, cust || null, q.source === 'online' ? 'online' : 'phone', by, '', true);
         t.quoteId = q.id; t.quoteNumber = q.number; t.priceOverride = l.unitPrice; reprice(t);
+        if (q.src) t.src = clone(q.src);
         if (q.termsAgreed) t.termsAgreed = clone(q.termsAgreed);
         if (onFile(t) && q.card) t.card = clone(q.card);
         made.push(t);
@@ -4736,6 +4739,7 @@
       const cust = u && u.role === 'customer' && u.companyId === c.id && u.active !== false ? u : null;
       if (Array.isArray(a.lines)) for (const l of a.lines) if (l && l.pickupAt && !isNaN(new Date(l.pickupAt))) checkNotice(c, new Date(l.pickupAt).toISOString());
       const q = newQuote(c, a, 'online', cust, null);
+      { const src = cleanSrc(a.src); if (src) q.src = src; }
       quoteSay(q, `${c.name}: we got your quote request ${q.number}. We'll text you the price soon.`, `${c.name}: thank you for your quote request ${q.number}${q.eventName ? ` for ${q.eventName}` : ''}. Our team is pricing it now and will send you a link to review and book.`);
       return { number: q.number, company: pubCompany(c) };
     });
@@ -4759,6 +4763,7 @@
       const cust = u && u.role === 'customer' && u.companyId === c.id && u.active !== false ? u : null;
       if (Array.isArray(a.lines)) for (const l of a.lines) if (l && l.pickupAt && !isNaN(new Date(l.pickupAt))) checkNotice(c, new Date(l.pickupAt).toISOString());
       const q = newQuote(c, a, 'online', cust, null);
+      { const src = cleanSrc(a.src); if (src) q.src = src; }
       const prices = eventPrices(c, q.lines);
       const bad = prices.findIndex((x) => x.error);
       if (bad >= 0) { db.quotes.splice(db.quotes.indexOf(q), 1); c.nextQuote--; fail(`Ride ${bad + 1}: ${prices[bad].error}`); }
@@ -4858,7 +4863,11 @@
         }
       }
     }
-    const oppView = (o) => clone(o);
+    const oppView = (o) => {
+      const q = o.quoteId && db.quotes.find((x) => x.id === o.quoteId);
+      const ch = channelOf(q || o);
+      return { ...clone(o), channel: ['Online (not tracked)', 'Phone and office'].includes(ch) ? '' : ch };
+    };
     const ownOpp = (ctx, oid) => { const o = (db.opps || []).find((x) => x.id === oid && x.companyId === ctx.company.id); if (!o) fail('Lead not found.', 404); return o; };
     const oppLog = (o, by, kind, text) => { o.notes = o.notes || []; o.notes.unshift({ id: id('on'), at: now().toISOString(), by, kind, text: str(text, 1000) }); if (o.notes.length > 100) o.notes.length = 100; o.updatedAt = now().toISOString(); };
     def('dispatch.opps', STAFF, false, (ctx) => {
@@ -4924,6 +4933,7 @@
         o = db.opps.find((x) => x.companyId === c.id && !x.quoteId && ['new', 'quoted'].includes(x.stage) && new Date(x.createdAt).getTime() > recent
           && ((phoneKey(phone).length === 10 && phoneKey(x.phone) === phoneKey(phone)) || (emailOk(email) && x.email === email)));
         if (!o) { o = { id: id('opp'), companyId: c.id, createdAt: now().toISOString(), source: 'Unfinished booking', stage: 'new', notes: [] }; db.opps.push(o); }
+        { const src = cleanSrc(a.src); if (src && !o.src) o.src = src; }
         o.draftKey = key;
       }
       if (o.stage === 'booked') return { ok: true };
@@ -6963,6 +6973,74 @@
       return { tripsMonth: trips.length, revenueMonth: round2(trips.reduce((s, t) => s + t.price.total, 0)), costMonth: round2(costs.reduce((s, x) => s + x.cost, 0)), serviceDueIn: v.serviceEvery ? v.serviceEvery - ((v.odometer || 0) - (v.lastServiceOdometer || 0)) : null };
     }
     // Reports: completed trips by pickup date (company time zone) between from and to, inclusive.
+    // Where a booking or lead came from: the ad click, the website that sent
+    // them, or the widget on the company's own site. Kept small on the record.
+    function cleanSrc(x) {
+      if (!x || typeof x !== 'object') return null;
+      const w = (v, n) => str(v, n).replace(/[^\w .:/@+-]/g, '');
+      const s = { utm: w(x.utm, 60).toLowerCase(), medium: w(x.medium, 60).toLowerCase(), campaign: w(x.campaign, 100), ref: w(x.ref, 120).toLowerCase().replace(/^www\./, ''), site: w(x.site, 120).toLowerCase().replace(/^www\./, '') };
+      for (const k of Object.keys(s)) if (!s[k]) delete s[k];
+      if (x.gclid) s.gclid = true;
+      if (x.fbclid) s.fbclid = true;
+      if (x.widget) s.widget = true;
+      return s;
+    }
+    const SEARCH_RE = /(^|\.)(google|bing|yahoo|duckduckgo|ecosia|baidu|yandex|search\.brave)\./;
+    const SOCIAL_RE = /(^|\.)(facebook|instagram|fb|messenger)\.|^(l|lm|m)\.facebook\./;
+    const PAID_RE = /^(cpc|ppc|paid|paidsearch|sem|ads?)$/;
+    const capWord = (w) => w.charAt(0).toUpperCase() + w.slice(1);
+    // One plain name per source, used on the Leads board and in Reports.
+    function channelOf(x) {
+      if (!x) return 'Online (not tracked)';
+      if (x.farmIn || x.source === 'partner' || x.source === 'affiliate') return 'Partner companies';
+      if (x.agent) return 'Travel agents';
+      if (x.source === 'import') return 'Imported';
+      if (x.source === 'highlevel') return 'HighLevel';
+      if (x.source === 'phone' || x.source === 'Added by the office' || x.source === 'Quote by the office') return 'Phone and office';
+      const s = x.src;
+      if (!s) return 'Online (not tracked)';
+      if (s.gclid || (/^(google|adwords)$/.test(s.utm || '') && PAID_RE.test(s.medium || ''))) return 'Google Ads';
+      if (s.fbclid || /^(facebook|instagram|fb|ig|meta)$/.test(s.utm || '')) return 'Facebook and Instagram';
+      if (s.utm) return capWord(s.utm);
+      if (s.ref && SEARCH_RE.test(s.ref)) return 'Google and other search';
+      if (s.ref && SOCIAL_RE.test(s.ref)) return 'Facebook and Instagram';
+      if (s.widget) return 'Your website';
+      if (s.ref) return 'Other websites';
+      return 'Booking link';
+    }
+    function leadSources(c, from, to) {
+      const tz = c.timezone, day = (iso) => localParts(iso, tz).date, inR = (iso) => { const d = day(iso); return d >= from && d <= to; };
+      const m = new Map(), row = (k) => { if (!m.has(k)) m.set(k, { channel: k, leads: 0, leadsBooked: 0, quotes: 0, quotesBooked: 0, bookings: 0, newCustomers: 0, revenue: 0, sites: {} }); return m.get(k); };
+      const quotes = db.quotes.filter((q) => q.companyId === c.id);
+      const qById = new Map(quotes.map((q) => [q.id, q]));
+      for (const o of db.opps || []) {
+        if (o.companyId !== c.id || o.hidden || !inR(o.createdAt)) continue;
+        const r = row(channelOf(o.quoteId ? qById.get(o.quoteId) || o : o)); r.leads++; if (o.stage === 'booked') r.leadsBooked++;
+      }
+      let qSent = 0, qWon = 0;
+      for (const q of quotes) {
+        if (!inR(q.createdAt)) continue;
+        const r = row(channelOf(q)); r.quotes++;
+        if (q.status !== 'new') qSent++;
+        if (q.status === 'accepted') { r.quotesBooked++; qWon++; }
+      }
+      const mine = db.trips.filter((t) => t.companyId === c.id && !t.officeDeleted);
+      const firstOf = new Map();
+      for (const t of mine) { const k = t.customerId || phoneKey(t.passengerPhone || ''); if (!k) continue; const f = firstOf.get(k); if (!f || t.createdAt < f.createdAt) firstOf.set(k, t); }
+      for (const t of mine) {
+        if (t.status === 'cancelled' || !inR(t.createdAt)) continue;
+        const r = row(channelOf(t));
+        r.revenue = round2(r.revenue + t.price.total);
+        if (t.returnOf || t.groupOf || t.landingOf || (t.series && t.series.n > 1)) continue;
+        r.bookings++;
+        const k = t.customerId || phoneKey(t.passengerPhone || '');
+        if (k && firstOf.get(k) === t) r.newCustomers++;
+        if (t.src && (t.src.site || t.src.ref)) { const h = t.src.site || t.src.ref; r.sites[h] = (r.sites[h] || 0) + 1; }
+      }
+      const rows = [...m.values()].map((r) => ({ ...r, sites: Object.entries(r.sites).sort((x, y) => y[1] - x[1]).slice(0, 5).map(([host, n]) => ({ host, n })), rate: r.leads ? Math.round(r.leadsBooked / r.leads * 100) : null }))
+        .sort((x, y) => y.revenue - x.revenue || y.bookings - x.bookings || y.leads - x.leads);
+      return { rows, quotesSent: qSent, quotesBooked: qWon, quoteRate: qSent ? Math.round(qWon / qSent * 100) : null };
+    }
     def('dispatch.reports', STAFF, false, (ctx, a) => {
       const c = ctx.company, tz = c.timezone;
       const from = dateOk(a.from) ? a.from : localParts(now().toISOString(), tz).date.slice(0, 8) + '01';
@@ -6993,7 +7071,7 @@
         for (const t of done) { const k = keyFn(t); if (k == null) continue; const r = m.get(k) || { key: k, label: labelFn ? labelFn(t) : k, trips: 0, revenue: 0 }; r.trips++; r.revenue = round2(r.revenue + t.price.total); m.set(k, r); }
         return [...m.values()].sort((x, y) => y.revenue - x.revenue);
       };
-      const srcLabel = (t) => t.farmIn ? 'From partner companies' : t.source === 'phone' ? 'Phone and office' : 'Online';
+      const srcLabel = channelOf;
       const customers = by((t) => t.accountId ? 'a:' + t.accountId : t.customerId ? 'c:' + t.customerId : 'p:' + (t.passengerName || '').toLowerCase(), (t) => {
         if (t.accountId) { const acc = db.accounts.find((x) => x.id === t.accountId); return (acc ? acc.name : 'Account') + ' (account)'; }
         const u = t.customerId && findUser(t.customerId); return u ? u.name : t.passengerName || 'Walk-in';
@@ -7028,7 +7106,7 @@
         series: buckets,
         bySource: by(srcLabel), byService: by((t) => SERVICES[t.service] || t.service), byVehicleType: by((t) => t.vehicleType),
         byPayment: [['Paid', paid], ['On company account', onAccount], ['Not paid yet', unpaid]].map(([label, arr]) => ({ key: label, label, trips: arr.length, revenue: sum(arr, (t) => t.price.total) })).filter((r) => r.trips),
-        customers, drivers, vehicles,
+        customers, drivers, vehicles, sources: leadSources(c, from, to),
         rows: done.concat(cancelled).sort((x, y) => x.pickupAt.localeCompare(y.pickupAt)).map((t) => {
           const v = tripView(t);
           return { date: dayOf(t), time: localParts(t.pickupAt, tz).hour + ':' + String(localParts(t.pickupAt, tz).minute).padStart(2, '0'), ref: t.ref, status: STATUS_LABELS[t.status], service: SERVICES[t.service], passenger: t.passengerName, account: v.account ? v.account.name : '', po: t.poNumber || '', costCenter: t.costCenter || '',

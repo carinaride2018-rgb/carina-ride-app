@@ -16,6 +16,21 @@
   // The demo build inlines the logo files; the live site loads them from icons/.
   const LOGO = window.LIMO_LOGOS || { light: 'icons/logo-light.svg', dark: 'icons/logo-dark.svg' };
   const DEMO = !!window.LIMO_DEMO;
+  // Where this visitor came from, kept for the visit: the ad click words in the
+  // address (utm_*, gclid, fbclid) and the website that sent them. The widget
+  // passes its website's words as lr_* in the frame address.
+  function visitSrc() {
+    try {
+      const old = tabStore.get('lr-src'); if (old) return JSON.parse(old);
+      const q = new URLSearchParams(location.search), embed = document.documentElement.dataset.embed === '1' || location.pathname === '/embed';
+      const host = (u) => { try { const h = new URL(u).hostname; return h && h !== location.hostname ? h : ''; } catch (e) { return ''; } };
+      const pick = (k) => q.get('lr_' + k) || q.get(k) || '';
+      const src = { utm: pick('utm_source'), medium: pick('utm_medium'), campaign: pick('utm_campaign'), gclid: !!(pick('gclid') || pick('gbraid') || pick('wbraid')), fbclid: !!pick('fbclid'),
+        ref: embed ? (q.get('lr_ref') || '') : host(document.referrer), site: embed ? (q.get('lr_site') || host(document.referrer)) : '', widget: embed };
+      tabStore.set('lr-src', JSON.stringify(src));
+      return src;
+    } catch (e) { return null; }
+  }
   // Inside another website's frame (the booking widget, served at /embed).
   const EMBED = document.documentElement.dataset.embed === '1' || location.pathname === '/embed';
   if (EMBED) {
@@ -195,6 +210,7 @@
     get(k) { try { return sessionStorage.getItem(k); } catch (e) { return null; } },
     set(k, v) { try { if (v == null) sessionStorage.removeItem(k); else sessionStorage.setItem(k, v); } catch (e) { /* storage blocked */ } },
   };
+  visitSrc(); // remember where this visit started, before the address changes
 
   // ---- Backend --------------------------------------------------------------
   let core = null;
@@ -236,8 +252,11 @@
     tabStore.set('livery-session', s && !keep ? JSON.stringify(s) : null);
   };
 
+  // Bookings and leads carry where the visitor came from (Reports, Lead sources).
+  const SRC_METHODS = new Set(['customer.book', 'public.guestBook', 'public.saveDraft', 'public.requestQuote', 'public.eventBook', 'public.webMessage']);
   async function api(method, args) {
     const token = session && session.token;
+    if (SRC_METHODS.has(method) && (!session || !session.user || session.user.role === 'customer')) { const src = visitSrc(); if (src) args = { ...(args || {}), src }; }
     try {
       if (DEMO) return await core.call(token, method, args || {});
       const res = await fetch('/api/' + method, {
@@ -6077,7 +6096,7 @@
       const sum = (st) => d.list.filter((o) => o.stage === st).reduce((s, o) => s + (o.value || 0), 0);
       const card = (o) => `<div class="lcard" draggable="true" data-opp="${o.id}" tabindex="0"><div class="spread"><b>${esc(o.name)}</b>${o.value ? `<span class="num small">${money(o.value)}</span>` : ''}</div>
           ${o.what ? `<div class="small muted">${esc(o.what)}</div>` : ''}
-          <div class="small faint">${esc(o.source || '')} · ${esc(fmtDate(o.updatedAt || o.createdAt))}</div></div>`;
+          <div class="small faint">${esc(o.source || '')}${o.channel && o.channel !== 'Booking link' ? ` · ${esc(o.channel)}` : ''} · ${esc(fmtDate(o.updatedAt || o.createdAt))}</div></div>`;
       v.innerHTML = `<div class="pagehead"><div class="stack" style="gap:4px"><h1>Leads</h1><p class="muted">Everyone who might book: quote requests, people who started a booking online but did not finish, and leads you add. Drag a card to move it.</p></div>
           <button class="btn primary" type="button" id="ld-add">Add a lead</button></div>
         <div class="lboard">${d.stages.map((st) => { const cs = d.list.filter((o) => o.stage === st); return `<section class="lcol" data-col="${st}"><header class="spread"><b>${OPP_LABEL[st]} <span class="faint">${cs.length}</span></b><span class="small num muted">${money(sum(st))}</span></header>
@@ -6347,6 +6366,11 @@
           <section class="panel"><h2>By service</h2>${shareList(r.byService, T.revenue)}</section>
           <section class="panel"><h2>By vehicle type</h2>${shareList(r.byVehicleType, T.revenue)}</section>
         </div>
+        ${(() => { const S = r.sources || { rows: [] }; return `<h2 class="rephead">Lead sources</h2>
+        <p class="small muted">Where new leads, quotes and bookings came from, by the date they came in. Google Ads, Facebook and other ads show here when the ad link carries a click ID or utm_source.${S.quoteRate == null ? '' : ` Quotes sent: ${S.quotesSent}, booked: ${S.quotesBooked} (${S.quoteRate}%).`}</p>
+        <div class="tablewrap"><table><thead><tr><th>Source</th><th class="r">Leads</th><th class="r">Leads booked</th><th class="r">Quotes</th><th class="r">Bookings</th><th class="r">New customers</th><th class="r">Revenue</th></tr></thead><tbody>
+          ${S.rows.map((x) => `<tr><td><b>${esc(x.channel)}</b>${x.sites.length ? `<div class="small faint">${x.sites.map((h) => `${esc(h.host)} (${h.n})`).join(', ')}</div>` : ''}</td><td class="r num">${x.leads}</td><td class="r num">${x.leads ? `${x.leadsBooked} <span class="faint">(${x.rate}%)</span>` : '—'}</td><td class="r num">${x.quotes || '—'}</td><td class="r num">${x.bookings}</td><td class="r num">${x.newCustomers}</td><td class="r num">${money(x.revenue)}</td></tr>`).join('') || '<tr><td colspan="7" class="faint">No leads or bookings in this range.</td></tr>'}
+        </tbody></table></div>`; })()}
         <h2 class="rephead">Drivers</h2>
         <div class="tablewrap"><table><thead><tr><th>Driver</th><th class="r">Trips</th><th class="r">Revenue</th><th class="r">Hours</th><th class="r">Driver pay</th><th class="r">Tips</th><th class="r">Rating</th><th class="r">On time</th></tr></thead><tbody>
           ${r.drivers.map((d) => `<tr><td><b>${esc(d.name)}</b></td><td class="r num">${d.trips}</td><td class="r num">${money(d.revenue)}</td><td class="r num">${d.hours}</td><td class="r num">${money(d.pay)}</td><td class="r num">${money(d.tips)}</td><td class="r num">${d.rating == null ? '—' : d.rating.toFixed(1) + ' ★'}</td><td class="r num ${d.onTime != null && d.onTime < 85 ? 'bad' : ''}">${pct(d.onTime)}</td></tr>`).join('') || '<tr><td colspan="8" class="faint">No drivers yet.</td></tr>'}
