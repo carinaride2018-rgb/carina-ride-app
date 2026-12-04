@@ -2448,6 +2448,13 @@
       if ($('#bk-cardno', host) && !(agent && state.payBy === 'passenger')) out.card = { number: state.cardNo || $('#bk-cardno', host).value, exp: state.cardExp || $('#bk-cardexp', host).value };
       return out;
     };
+    // What a guest has typed so far goes to the office as an unfinished booking (see public.saveDraft).
+    if (opts.onDraft) {
+      let dt = null, lastSent = '';
+      const push = () => { try { const b = booking(); const sig = JSON.stringify([b.passengerName, b.passengerPhone, b.guestEmail, b.pickup, b.dropoff, b.pickupAt, b.vehicleType]); if (sig === lastSent) return; lastSent = sig; opts.onDraft(b); } catch (e) { /* not ready yet */ } };
+      const later = () => { clearTimeout(dt); dt = setTimeout(push, 2500); };
+      host.addEventListener('input', later); host.addEventListener('change', later);
+    }
     // "Ride when you land": shown once a flight out of an airport is entered.
     let landFlight = null;
     function drawLanding(lp) {
@@ -2763,6 +2770,12 @@
       },
       guest: !signedHere,
       onSignin: (b) => { const { guestEmail, ...rest } = b; pending.booking = rest; showAuth('signin'); },
+      onDraft: signedHere ? null : (b) => {
+        let key = ''; try { key = sessionStorage.getItem('lr-draft-' + slug) || ''; } catch (e) { /* storage blocked */ }
+        if (!key) { const a = new Uint8Array(12); crypto.getRandomValues(a); key = [...a].map((x) => x.toString(36).padStart(2, '0')).join('').replace(/[^a-z0-9]/gi, '').slice(0, 20); try { sessionStorage.setItem('lr-draft-' + slug, key); } catch (e) { /* storage blocked */ } }
+        if (!String(b.passengerName || '').trim() || !(String(b.passengerPhone || '').replace(/\D/g, '').length >= 10 || /@/.test(b.guestEmail || ''))) return;
+        api('public.saveDraft', { slug, draftKey: key, name: b.passengerName, phone: b.passengerPhone, email: b.guestEmail, booking: { service: b.service, pickup: b.pickup, dropoff: b.dropoff, pickupAt: b.pickupAt, vehicleType: b.vehicleType, passengers: b.passengers, hours: b.hours, flight: b.flight } }).catch(() => {});
+      },
     });
     async function guestBook(booking, who) {
       const t = await api('public.guestBook', { slug, name: who.name, phone: who.phone, email: who.email, booking });
@@ -3968,7 +3981,7 @@
     // What this office login may do (admins: everything). The server checks too.
     const P = isAdmin ? new Proxy({}, { get: () => true }) : (session.user.perms || {});
     const tabs = [
-      { key: 'board', label: 'Board' }, { key: 'inbox', label: 'Inbox' }, { key: 'phone', label: 'Phone agent' }, { key: 'trips', label: 'Trips' }, { key: 'calendar', label: 'Calendar' }, { key: 'quotes', label: 'Quotes' }, { key: 'flights', label: 'Flights' },
+      { key: 'board', label: 'Board' }, { key: 'inbox', label: 'Inbox' }, { key: 'phone', label: 'Phone agent' }, { key: 'trips', label: 'Trips' }, { key: 'calendar', label: 'Calendar' }, { key: 'quotes', label: 'Quotes' }, { key: 'leads', label: 'Leads' }, { key: 'flights', label: 'Flights' },
       { key: 'drivers', label: 'Drivers' }, { key: 'fleet', label: 'Fleet' }, { key: 'incidents', label: 'Incidents' }, { key: 'customers', label: 'Customers' }, ...(P.reports ? [{ key: 'reports', label: 'Reports' }] : []),
       { key: 'network', label: 'Network' }, { key: 'pricing', label: 'Pricing' }, { key: 'messages', label: 'Texts & emails' }, ...(isAdmin ? [{ key: 'marketing', label: 'Marketing' }] : []),
       { key: 'settings', label: 'Rates & brand' }, ...(isAdmin ? [{ key: 'team', label: 'Team' }] : []),
@@ -3984,7 +3997,7 @@
     const draw = () => {
       const v = shell({ tabs, active: tab, onTab: go2, wide: tab === 'board', search: openSearch });
       if (tab !== 'inbox') inboxBadge();
-      ({ board: drawBoard, inbox: drawInbox, phone: drawPhone, trips: drawTrips, calendar: drawCalendar, quotes: drawQuotes, flights: drawFlights, drivers: drawDrivers, fleet: drawFleet, incidents: drawIncidents, customers: drawCustomers, reports: drawReports, network: drawNetwork, pricing: drawPricing, messages: drawMessages, marketing: drawMarketing, settings: drawSettings, team: drawTeam })[tab](v);
+      ({ board: drawBoard, inbox: drawInbox, phone: drawPhone, trips: drawTrips, calendar: drawCalendar, quotes: drawQuotes, leads: drawLeads, flights: drawFlights, drivers: drawDrivers, fleet: drawFleet, incidents: drawIncidents, customers: drawCustomers, reports: drawReports, network: drawNetwork, pricing: drawPricing, messages: drawMessages, marketing: drawMarketing, settings: drawSettings, team: drawTeam })[tab](v);
     };
     // Quick search --------------------------------------------------------------
     // One box for trips (ref, passenger, phone, address, flight), customers,
@@ -4228,7 +4241,7 @@
             ${P.bookings ? '<div class="row" style="gap:8px"><button class="btn" type="button" id="d-find">&#128269; Book for a customer</button><button class="btn primary" type="button" id="d-new">New booking</button></div>' : ''}
           </div>
           ${serious.length ? `<details class="alerts" id="d-alerts" ${alertsOpen ? 'open' : ''}><summary><b>${serious.length} thing${serious.length === 1 ? '' : 's'} need${serious.length === 1 ? 's' : ''} attention</b> <span class="small faint">dispatch, flights, fleet, drivers and partners</span></summary>
-            <ul>${serious.map((a) => `<li class="al-${a.level}"><span class="pill ${a.level === 'bad' ? 's-cancelled' : 's-assigned'}">${a.area === 'flights' ? 'Flight' : a.area === 'fleet' ? 'Fleet' : a.area === 'network' ? 'Network' : a.area === 'dispatch' ? 'Dispatch' : a.area === 'billing' ? 'Billing' : a.area === 'quotes' ? 'Quotes' : a.area === 'inbox' ? 'Texts' : a.area === 'customers' ? 'Customers' : 'Driver'}</span>
+            <ul>${serious.map((a) => `<li class="al-${a.level}"><span class="pill ${a.level === 'bad' ? 's-cancelled' : 's-assigned'}">${a.area === 'flights' ? 'Flight' : a.area === 'fleet' ? 'Fleet' : a.area === 'network' ? 'Network' : a.area === 'dispatch' ? 'Dispatch' : a.area === 'billing' ? 'Billing' : a.area === 'quotes' ? 'Quotes' : a.area === 'inbox' ? 'Texts' : a.area === 'customers' ? 'Customers' : a.area === 'leads' ? 'Leads' : 'Driver'}</span>
               ${a.tripId ? `<button type="button" class="linkbtn" data-trip="${a.tripId}">${esc(a.text)}</button>` : `<button type="button" class="linkbtn" data-goto="${a.area}">${esc(a.text)}</button>`}</li>`).join('')}</ul></details>` : ''}
           <div class="board">
             <section class="lane unassigned" data-driver="">
@@ -5953,6 +5966,80 @@
 
     // Quotes -----------------------------------------------------------------
     let quoteFilter = 'open';
+    // Leads board: people who might book, in columns New, Quoted, Booked, Lost.
+    // Drag a card to move it, or open it and choose the stage.
+    const OPP_LABEL = { new: 'New', quoted: 'Quoted', booked: 'Booked', lost: 'Lost' };
+    async function drawLeads(v) {
+      current = { poll: true, refresh: (silent) => { if (!silent && !modalEl) drawLeads(v); } };
+      let d;
+      try { d = await api('dispatch.opps'); } catch (e) { return showErr(v, e); }
+      const sum = (st) => d.list.filter((o) => o.stage === st).reduce((s, o) => s + (o.value || 0), 0);
+      const card = (o) => `<div class="lcard" draggable="true" data-opp="${o.id}" tabindex="0"><div class="spread"><b>${esc(o.name)}</b>${o.value ? `<span class="num small">${money(o.value)}</span>` : ''}</div>
+          ${o.what ? `<div class="small muted">${esc(o.what)}</div>` : ''}
+          <div class="small faint">${esc(o.source || '')} · ${esc(fmtDate(o.updatedAt || o.createdAt))}</div></div>`;
+      v.innerHTML = `<div class="pagehead"><div class="stack" style="gap:4px"><h1>Leads</h1><p class="muted">Everyone who might book: quote requests, people who started a booking online but did not finish, and leads you add. Drag a card to move it.</p></div>
+          <button class="btn primary" type="button" id="ld-add">Add a lead</button></div>
+        <div class="lboard">${d.stages.map((st) => { const cs = d.list.filter((o) => o.stage === st); return `<section class="lcol" data-col="${st}"><header class="spread"><b>${OPP_LABEL[st]} <span class="faint">${cs.length}</span></b><span class="small num muted">${money(sum(st))}</span></header>
+          <div class="lcards">${cs.map(card).join('') || '<p class="small faint" style="margin:8px 4px">None</p>'}</div></section>`; }).join('')}</div>`;
+      $('#ld-add', v).onclick = () => oppModal(null);
+      $$('[data-opp]', v).forEach((el) => {
+        el.onclick = () => oppModal(d.list.find((o) => o.id === el.dataset.opp));
+        el.onkeydown = (e) => { if (e.key === 'Enter') el.click(); };
+        el.ondragstart = (e) => { e.dataTransfer.setData('text/plain', el.dataset.opp); el.classList.add('dragging'); };
+        el.ondragend = () => el.classList.remove('dragging');
+      });
+      $$('[data-col]', v).forEach((col) => {
+        col.ondragover = (e) => { e.preventDefault(); col.classList.add('over'); };
+        col.ondragleave = () => col.classList.remove('over');
+        col.ondrop = async (e) => {
+          e.preventDefault(); col.classList.remove('over');
+          const oid = e.dataTransfer.getData('text/plain'), o = d.list.find((x) => x.id === oid);
+          if (!o || o.stage === col.dataset.col) return;
+          let reason = '';
+          if (col.dataset.col === 'lost') { reason = prompt('Why was it lost? (optional)', '') ; if (reason === null) return; }
+          try { await api('dispatch.oppStage', { id: oid, stage: col.dataset.col, reason }); drawLeads(v); } catch (err) { toast(err.message, true); }
+        };
+      });
+      function oppModal(o) {
+        const isNew = !o; o = o || { name: '', phone: '', email: '', what: '', value: '', stage: 'new', notes: [] };
+        const notesHtml = (list) => (list || []).map((n) => `<li class="small stack" style="gap:2px;padding:8px 0;border-top:1px solid var(--line)"><span class="faint">${esc(fmtDT(n.at))} · ${esc(n.by || '')}${n.kind === 'stage' || n.by === 'System' ? '' : ` · <button class="linkbtn" type="button" data-rmon="${n.id}">Remove</button>`}</span><div style="white-space:pre-wrap">${esc(n.text)}</div></li>`).join('') || '<li class="small faint">Nothing logged yet.</li>';
+        const r = o.ride;
+        const m = openModal({ title: isNew ? 'Add a lead' : o.name, wide: true, body: `<form id="of" class="stack" novalidate>
+            <div class="grid2"><label class="field"><span>Name</span><input name="name" value="${esc(o.name)}" maxlength="80"></label>
+              <label class="field"><span>Stage</span><select name="stage">${d.stages.map((st) => `<option value="${st}" ${o.stage === st ? 'selected' : ''}>${OPP_LABEL[st]}</option>`).join('')}</select></label></div>
+            <div class="grid2"><label class="field"><span>Mobile</span><input name="phone" type="tel" value="${esc(o.phone)}"></label>
+              <label class="field"><span>Email</span><input name="email" type="email" value="${esc(o.email)}"></label></div>
+            <div class="grid2"><label class="field"><span>What they want</span><input name="what" value="${esc(o.what)}" maxlength="200" placeholder="SUV to SEA on Friday"></label>
+              <label class="field"><span>Value ($)</span><input name="value" type="number" min="0" step="1" value="${esc(o.value || '')}" ${o.quoteId ? 'disabled' : ''}></label></div>
+            ${isNew ? '<label class="field"><span>Notes</span><textarea name="note" rows="2"></textarea></label>' : ''}
+            ${r ? `<div class="note small">Started online: ${esc([r.vehicleType, r.pickupAt && fmtDT(r.pickupAt), r.pickup, r.dropoff && 'to ' + r.dropoff, r.passengers && r.passengers + ' passengers', r.flight && 'flight ' + r.flight].filter(Boolean).join(' · '))}</div>` : ''}
+            ${o.lostReason ? `<div class="note small">Lost: ${esc(o.lostReason)}</div>` : ''}
+            <div class="row" style="gap:8px;flex-wrap:wrap">${o.phone ? `<a class="btn sm" href="tel:${esc(String(o.phone).replace(/[^\d+]/g, ''))}">Call ${esc(fmtPhone(o.phone))}</a>` : ''}${o.email ? `<a class="btn sm" href="mailto:${esc(o.email)}">Email</a>` : ''}
+              ${o.quoteId ? '<button class="btn sm" type="button" id="of-quote">Open quote</button>' : ''}${o.tripId ? '<button class="btn sm" type="button" id="of-trip">Open trip</button>' : ''}${!isNew && P.bookings && !['booked'].includes(o.stage) ? '<button class="btn sm primary" type="button" id="of-book">Book a ride for them</button>' : ''}</div>
+            <div id="of-err"></div></form>
+          ${isNew ? '' : `<section class="stack" style="margin-top:16px;gap:8px"><h3 style="margin:0">Notes</h3>
+            <div class="row" style="gap:8px;align-items:flex-start;flex-wrap:wrap"><select class="input" id="on-kind" style="width:auto"><option value="call">Call</option><option value="note">Note</option><option value="text">Text</option><option value="email">Email</option></select>
+              <textarea class="input" id="on-text" rows="2" placeholder="e.g. Left a voicemail" style="flex:1;min-width:200px"></textarea><button class="btn" type="button" id="on-add">Add</button></div>
+            <ul class="stack" id="on-list" style="list-style:none;margin:0;padding:0;gap:0">${notesHtml(o.notes)}</ul></section>`}`,
+          footer: `${isNew ? '' : '<button class="btn danger" type="button" id="of-del">Delete</button>'}<span class="grow"></span><button class="btn" type="button" data-close>Close</button><button class="btn primary" type="button" id="of-save">Save</button>` });
+        $('[data-close]', m).onclick = closeModal;
+        $('#of-save', m).onclick = (e) => busy(e.currentTarget, async () => {
+          const f = formData($('#of', m));
+          try {
+            if (!isNew && f.stage !== o.stage && f.stage === 'lost') { const why = prompt('Why was it lost? (optional)', ''); if (why === null) return; await api('dispatch.oppStage', { id: o.id, stage: 'lost', reason: why }); }
+            await api('dispatch.saveOpp', { ...f, value: o.quoteId ? o.value : f.value, id: o.id }); closeModal(); toast(isNew ? 'Lead added.' : 'Saved.'); drawLeads(v);
+          } catch (err) { showErr($('#of-err', m), err); }
+        });
+        if (isNew) return;
+        const wire = () => $$('[data-rmon]', m).forEach((b) => { b.onclick = async () => { try { o = await api('dispatch.oppNote', { id: o.id, noteId: b.dataset.rmon, remove: true }); $('#on-list', m).innerHTML = notesHtml(o.notes); wire(); } catch (err) { toast(err.message, true); } }; });
+        wire();
+        $('#on-add', m).onclick = (e) => busy(e.currentTarget, async () => { try { o = await api('dispatch.oppNote', { id: o.id, kind: $('#on-kind', m).value, text: $('#on-text', m).value }); $('#on-text', m).value = ''; $('#on-list', m).innerHTML = notesHtml(o.notes); wire(); } catch (err) { toast(err.message, true); } });
+        $('#of-del', m).onclick = async () => { if (!confirm(`Delete the lead for ${o.name}?`)) return; try { await api('dispatch.deleteOpp', { id: o.id }); closeModal(); toast('Deleted.'); drawLeads(v); } catch (err) { toast(err.message, true); } };
+        const oq = $('#of-quote', m); if (oq) oq.onclick = () => { closeModal(); quoteModal(o.quoteId, () => drawLeads(v)); };
+        const ot = $('#of-trip', m); if (ot) ot.onclick = () => { closeModal(); tripModal(o.tripId, () => drawLeads(v)); };
+        const ob = $('#of-book', m); if (ob) ob.onclick = () => { closeModal(); newBookingModal(() => drawLeads(v), { name: o.name, phone: o.phone, email: o.email, last: r ? { pickup: r.pickup, dropoff: r.dropoff, passengers: r.passengers, vehicleType: r.vehicleType } : null }); };
+      }
+    }
     async function drawQuotes(v) {
       current = { poll: false };
       v.innerHTML = '<p class="faint">Loading…</p>';

@@ -891,6 +891,7 @@
       d.clientInvoices = d.clientInvoices || [];
       d.quotes = d.quotes || [];
       d.campaigns = d.campaigns || [];
+      d.opps = d.opps || [];
       d.incidents = d.incidents || [];
       d.timeEntries = d.timeEntries || [];
       d.vehiclePhotos = d.vehiclePhotos || {};
@@ -1989,6 +1990,7 @@
       log(t, 'confirmed', by);
       db.trips.push(t);
       checkFlight(t, false);
+      oppBooked(company, t);
       if (!quiet) notify(t, 'booked');
       return t;
     }
@@ -2166,6 +2168,9 @@
       const today = localParts(n.toISOString(), company.timezone).date;
       const due = db.users.filter((u) => u.companyId === company.id && u.role === 'customer' && u.followUpOn && u.followUpOn <= today);
       if (due.length) out.push({ level: 'warn', area: 'customers', text: due.length === 1 ? `Follow up with ${due[0].name} today${due[0].followUpNote ? ': ' + due[0].followUpNote : ''}.` : `${due.length} customers to follow up with today. Open Customers.` });
+      const fresh = (db.opps || []).filter((o) => o.companyId === company.id && o.source === 'Unfinished booking' && o.stage === 'new' && !o.hidden
+        && n.getTime() - new Date(o.updatedAt || o.createdAt).getTime() > 20 * 60e3 && n.getTime() - new Date(o.createdAt).getTime() < 2 * 86400e3);
+      if (fresh.length) out.push({ level: 'warn', area: 'leads', text: fresh.length === 1 ? `${fresh[0].name} started a booking online but did not finish. Call them: open Leads.` : `${fresh.length} people started a booking online but did not finish. Open Leads to call them.` });
       const unread = unreadTexts(company);
       if (unread) out.push({ level: 'warn', area: 'inbox', text: `${unread} unread text${unread === 1 ? '' : 's'} from passengers or drivers. Open Inbox to answer.` });
       for (const inv of db.clientInvoices) {
@@ -4762,6 +4767,121 @@
       return quoteView(q, false);
     });
     def('customer.quotes', ['customer'], false, (ctx) => db.quotes.filter((q) => q.customerId === ctx.user.id).sort((x, y) => y.createdAt.localeCompare(x.createdAt)).map((q) => ({ ...quoteView(q, false), token: q.token })));
+    // ---- Leads board (Dawit 2026-12-04, HighLevel-style pipeline) --------------
+    // One card per person who might book: quote requests (stage follows the
+    // quote), unfinished online bookings, and leads the office adds by hand.
+    const OPP_STAGES = ['new', 'quoted', 'booked', 'lost'];
+    const OPP_NAME = { new: 'New', quoted: 'Quoted', booked: 'Booked', lost: 'Lost' };
+    const quoteStage = (st) => (st === 'accepted' ? 'booked' : st === 'sent' ? 'quoted' : ['declined', 'cancelled', 'expired'].includes(st) ? 'lost' : 'new');
+    function syncOpps(c) {
+      db.opps = db.opps || [];
+      const cut = now().getTime() - 120 * 86400e3;
+      const byQuote = new Map(db.opps.filter((o) => o.companyId === c.id && o.quoteId).map((o) => [o.quoteId, o]));
+      for (const q of db.quotes) {
+        if (q.companyId !== c.id) continue;
+        const st = qStatus(q, c);
+        let o = byQuote.get(q.id);
+        if (!o) {
+          if (new Date(q.createdAt).getTime() < cut) continue;
+          o = { id: id('opp'), companyId: c.id, createdAt: q.createdAt, source: q.source === 'online' ? 'Quote request' : 'Quote by the office', quoteId: q.id, notes: [],
+            name: q.contact.name, phone: q.contact.phone || '', email: q.contact.email || '', what: [q.eventType, q.eventName].filter(Boolean).join(': ') || 'Quote', stage: quoteStage(st), qs: st };
+          db.opps.push(o);
+        } else if (o.qs !== st) { o.stage = quoteStage(st); o.qs = st; o.updatedAt = now().toISOString(); }
+        o.value = round2(quoteTotals(q).total || 0); o.quoteNumber = q.number; o.quoteToken = q.token;
+        if (st === 'accepted' && q.tripIds && q.tripIds[0]) o.tripId = q.tripIds[0];
+      }
+    }
+    // A new ride from the same phone or email closes their open card as Booked.
+    function oppBooked(company, t) {
+      const ph = phoneKey(t.passengerPhone), em = String(t.passengerEmail || '').toLowerCase();
+      const cut = now().getTime() - 30 * 86400e3;
+      for (const o of db.opps || []) {
+        if (o.companyId !== company.id || o.quoteId || !['new', 'quoted'].includes(o.stage) || new Date(o.createdAt).getTime() < cut) continue;
+        if ((ph.length === 10 && phoneKey(o.phone) === ph) || (em && o.email === em)) {
+          o.stage = 'booked'; o.tripId = t.id; o.tripRef = t.ref; o.value = t.price ? t.price.total : o.value; o.updatedAt = now().toISOString();
+          o.notes = o.notes || []; o.notes.unshift({ id: id('on'), at: now().toISOString(), by: 'System', kind: 'note', text: `Booked ride ${t.ref}.` });
+        }
+      }
+    }
+    const oppView = (o) => clone(o);
+    const ownOpp = (ctx, oid) => { const o = (db.opps || []).find((x) => x.id === oid && x.companyId === ctx.company.id); if (!o) fail('Lead not found.', 404); return o; };
+    const oppLog = (o, by, kind, text) => { o.notes = o.notes || []; o.notes.unshift({ id: id('on'), at: now().toISOString(), by, kind, text: str(text, 1000) }); if (o.notes.length > 100) o.notes.length = 100; o.updatedAt = now().toISOString(); };
+    def('dispatch.opps', STAFF, false, (ctx) => {
+      syncOpps(ctx.company);
+      const cut = now().getTime() - 60 * 86400e3;
+      // Booked and lost cards leave the board after 60 days; open ones stay.
+      const list = db.opps.filter((o) => o.companyId === ctx.company.id && !o.hidden && (['new', 'quoted'].includes(o.stage) || new Date(o.updatedAt || o.createdAt).getTime() >= cut));
+      return { stages: OPP_STAGES, list: list.sort((a, b) => String(b.updatedAt || b.createdAt).localeCompare(String(a.updatedAt || a.createdAt))).map(oppView) };
+    });
+    def('dispatch.saveOpp', STAFF, true, (ctx, a) => {
+      const name = str(a.name, 80);
+      if (name.length < 2) fail('Enter the name.');
+      const email = str(a.email, 120).toLowerCase();
+      if (email && !emailOk(email)) fail('Check the email address.');
+      const value = round2(Math.max(0, num(a.value, 0)));
+      let o = a.id ? ownOpp(ctx, a.id) : null;
+      if (!o) {
+        o = { id: id('opp'), companyId: ctx.company.id, createdAt: now().toISOString(), source: str(a.source, 40) || 'Added by the office', stage: 'new', notes: [] };
+        db.opps = db.opps || []; db.opps.push(o);
+        if (str(a.note)) oppLog(o, ctx.user.name, 'note', a.note);
+      }
+      Object.assign(o, { name, phone: str(a.phone, 30), email, what: str(a.what, 200), value, updatedAt: now().toISOString() });
+      if (a.stage && OPP_STAGES.includes(a.stage) && a.stage !== o.stage) { oppLog(o, ctx.user.name, 'stage', `Moved to ${OPP_NAME[a.stage]}.`); o.stage = a.stage; }
+      return oppView(o);
+    });
+    def('dispatch.oppStage', STAFF, true, (ctx, a) => {
+      const o = ownOpp(ctx, a.id);
+      if (!OPP_STAGES.includes(a.stage)) fail('Choose a stage.');
+      if (a.stage !== o.stage) {
+        oppLog(o, ctx.user.name, 'stage', `Moved to ${OPP_NAME[a.stage]}${a.stage === 'lost' && str(a.reason) ? ': ' + str(a.reason, 200) : ''}.`);
+        o.stage = a.stage;
+        if (a.stage === 'lost') o.lostReason = str(a.reason, 200);
+      }
+      return oppView(o);
+    });
+    def('dispatch.oppNote', STAFF, true, (ctx, a) => {
+      const o = ownOpp(ctx, a.id);
+      if (a.remove) { o.notes = (o.notes || []).filter((n) => n.id !== a.noteId); return oppView(o); }
+      if (str(a.text).length < 2) fail('Write the note first.');
+      oppLog(o, ctx.user.name, ['call', 'text', 'email', 'note'].includes(a.kind) ? a.kind : 'note', a.text);
+      return oppView(o);
+    });
+    def('dispatch.deleteOpp', STAFF, true, (ctx, a) => {
+      const o = ownOpp(ctx, a.id);
+      // A quote's card would come back on the next sync, so it is only hidden.
+      if (o.quoteId) o.hidden = true; else db.opps = db.opps.filter((x) => x !== o);
+      return { ok: true };
+    });
+    // The public booking page saves what a guest has typed so far, once they
+    // give a name and a phone or email. The office sees it as an unfinished booking.
+    def('public.saveDraft', 'public', true, (ctx, a) => {
+      const c = companyBySlug(a.slug);
+      const key = str(a.draftKey, 40);
+      if (!/^[A-Za-z0-9]{10,40}$/.test(key)) fail('Bad request.');
+      const name = str(a.name, 80), phone = str(a.phone, 30), email = str(a.email, 120).toLowerCase();
+      if (name.length < 2 || !(phoneKey(phone).length === 10 || emailOk(email))) return { ok: false };
+      db.opps = db.opps || [];
+      const hour = now().getTime() - 3600e3;
+      let o = db.opps.find((x) => x.companyId === c.id && x.draftKey === key);
+      if (!o) {
+        if (db.opps.filter((x) => x.companyId === c.id && x.draftKey && new Date(x.createdAt).getTime() > hour).length >= 100) return { ok: false };
+        const recent = now().getTime() - 7 * 86400e3;
+        o = db.opps.find((x) => x.companyId === c.id && !x.quoteId && ['new', 'quoted'].includes(x.stage) && new Date(x.createdAt).getTime() > recent
+          && ((phoneKey(phone).length === 10 && phoneKey(x.phone) === phoneKey(phone)) || (emailOk(email) && x.email === email)));
+        if (!o) { o = { id: id('opp'), companyId: c.id, createdAt: now().toISOString(), source: 'Unfinished booking', stage: 'new', notes: [] }; db.opps.push(o); }
+        o.draftKey = key;
+      }
+      if (o.stage === 'booked') return { ok: true };
+      const b = a.booking || {};
+      const ride = { service: b.service === 'hourly' ? 'hourly' : 'transfer', pickup: str(b.pickup, 200), dropoff: str(b.dropoff, 200), pickupAt: b.pickupAt && !isNaN(new Date(b.pickupAt)) ? new Date(b.pickupAt).toISOString() : '',
+        vehicleType: VEHICLE_TYPES.includes(b.vehicleType) ? b.vehicleType : '', passengers: Math.max(1, Math.min(60, Math.round(num(b.passengers, 1)))), hours: num(b.hours, 0), flight: str(b.flight, 20) };
+      let value = o.value || 0;
+      try { if (ride.pickup && (ride.dropoff || ride.service === 'hourly') && ride.pickupAt) value = round2(quoteFor(c, { ...b, priceOverride: null, adjustment: null }, null).total || 0); } catch (e) { /* price later */ }
+      const when = ride.pickupAt ? fmtLocal(ride.pickupAt, c, true) : '';
+      Object.assign(o, { name, phone: phone || o.phone || '', email: emailOk(email) ? email : o.email || '', ride, value,
+        what: [ride.vehicleType, when, ride.pickup && `${ride.pickup}${ride.dropoff ? ' to ' + ride.dropoff : ''}`].filter(Boolean).join(' · ').slice(0, 300), updatedAt: now().toISOString() });
+      return { ok: true };
+    });
     def('dispatch.quotes', STAFF, false, (ctx) => db.quotes.filter((q) => q.companyId === ctx.company.id).sort((x, y) => y.createdAt.localeCompare(x.createdAt)).map((q) => quoteView(q, true)));
     def('dispatch.getQuote', STAFF, false, (ctx, a) => quoteView(ownQuote(ctx, a.id), true));
     def('dispatch.saveQuote', STAFF, true, (ctx, a) => {
