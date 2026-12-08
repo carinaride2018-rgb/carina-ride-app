@@ -3756,8 +3756,8 @@
                 <div class="stack" style="gap:2px"><span class="label">Waiting time${live.wait.airport ? ' (airport)' : ''}</span><b class="wt-clock num">--:--</b><span class="small wt-note"></span></div>
                 <button class="btn danger" type="button" data-act="noshow" data-id="${live.id}" disabled>Passenger didn't show</button></div>` : ''}
               ${['arrived', 'on_board'].includes(live.status) ? `<form class="grid2" id="drv-extras" data-id="${live.id}">
-                <label class="field"><span>Wait time (min)</span><input id="ex-wait" name="waitMin" type="number" min="0" value="${live.waitMin || 0}"></label>
-                <button class="btn" type="submit" style="grid-column:1/-1">Save extras</button></form>` : ''}
+                <label class="field"><span>${live.priceLocked ? 'Wait time to report (min)' : 'Wait time (min)'}</span><input id="ex-wait" name="waitMin" type="number" min="0" value="${live.priceLocked ? (live.driverReport ? live.driverReport.waitMin : 0) : live.waitMin || 0}"></label>
+                <button class="btn" type="submit" style="grid-column:1/-1">${live.priceLocked ? 'Send to office' : 'Save extras'}</button></form>` : ''}
               ${['accepted', 'en_route', 'arrived'].includes(live.status) ? `<button class="linkbtn small drv-inc" type="button" data-act="incident" data-id="${live.id}">Report an incident</button>` : ''}
             </div></div>` : ''}
           ${live || waiting.length ? '' : `<div class="panel muted" ${H('current')}>No trips right now. New assignments show up here.</div>`}
@@ -3806,7 +3806,7 @@
         } catch (err) { toast(err.message, true); }
       }); });
       const ex = $('#drv-extras', v);
-      if (ex) ex.onsubmit = async (e) => { e.preventDefault(); try { await api('driver.extras', { id: ex.dataset.id, ...formData(ex) }); toast('Extras saved and fare updated.'); last = ''; refresh(); } catch (err) { toast(err.message, true); } };
+      if (ex) ex.onsubmit = async (e) => { e.preventDefault(); try { const r = await api('driver.extras', { id: ex.dataset.id, ...formData(ex) }); toast(r.priceLocked ? 'Sent to the office.' : 'Extras saved and fare updated.'); last = ''; refresh(); } catch (err) { toast(err.message, true); } };
     }
     current = { poll: true, refresh };
     v.innerHTML = '<p class="faint">Loading…</p>';
@@ -4626,6 +4626,8 @@
             ${t.cancelFee ? `<p class="small muted">Cancelled late by the customer. Fee: ${money(t.cancelFee)}</p>` : ''}
             ${t.noShow ? `<p class="small muted">No-show, marked by ${esc(t.noShow.by)}${t.noShow.waitedMin ? ` after waiting ${t.noShow.waitedMin} min` : ''}.${t.noShow.fee ? ` Fee: ${money(t.noShow.fee)}${t.payment.status === 'paid' ? ' (fare already paid)' : ', not collected yet'}.` : ''}${t.noShow.note ? ` ${esc(t.noShow.note)}` : ''}</p>` : ''}
             ${t.wait ? `<p class="small muted">Driver at pickup. ${waitLine(t)}.</p>` : ''}
+            ${t.priceLocked ? `<p class="small muted">Paid. Price is locked. Only changes you make here add charges.</p>` : ''}
+            ${t.driverReport ? `<p class="small warnbox">Chauffeur ${esc(t.driverReport.by || '')} reported ${t.driverReport.waitMin} min wait. Not charged. To charge it, enter it in Wait below.</p>` : ''}
             ${t.termsAgreed ? `<p class="small faint">${esc(t.termsAgreed.by || 'Customer')} agreed to the booking terms on ${esc(fmtDT(t.termsAgreed.at))}.</p>` : ''}
             <div class="grid3">
               <label class="field"><span>Miles (override)</span><input id="te-miles" name="milesOverride" type="number" min="0" step="0.1" placeholder="${t.price.miles}" value="${t.milesOverride == null ? '' : t.milesOverride}" ${lock}></label>
