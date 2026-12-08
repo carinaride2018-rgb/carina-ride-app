@@ -1406,6 +1406,7 @@
         chatOpen: chatAllowed(t),
         special: specialView(t),
         wait: waitInfo(t),
+        priceLocked: priceLocked(t),
         commission: t.agent ? commissionOf(t) : 0,
         cancelTerms: ['confirmed', 'assigned', 'accepted'].includes(t.status) ? cancelTerms(t) : null,
         editTerms: ['confirmed', 'assigned', 'accepted'].includes(t.status) ? editTerms(t) : null,
@@ -2026,7 +2027,13 @@
       }
       return sameAsFirst(t, quote(company, t, ctx));
     }
-    function reprice(t) {
+    // Once the customer has paid, the price is locked (Dawit 2026-12-08): nothing
+    // the system or a chauffeur does changes it. Only the office's own changes
+    // (trip window, approved affiliate extras) or the customer's own ride change
+    // pass office/customer and price the trip again.
+    const priceLocked = (t) => !!(t.payment && (onFile(t) ? payState(t).fare : t.payment.status === 'paid'));
+    function reprice(t, by) {
+      if (!by && priceLocked(t)) return;
       t.price = priceFor(findCompany(t.companyId), t, t.priceCtx);
       if (t.payment && onFile(t) && (t.payment.charges || []).length) settle(t);
       // The return follows its first ride.
@@ -2759,7 +2766,7 @@
       log(lt, 'confirmed', 'System', `Pickup when they land, after ${t.ref}`);
       if (lp.partner) {
         const p = findCompany(lp.partner.id);
-        lt.priceOverride = lp.price; reprice(lt);
+        lt.priceOverride = lp.price; reprice(lt, 'new');
         makeOffer(c, lt, p, round2(lt.price.total * acfg(c).ratePct / 100), `Passenger booked this with their flight ${t.flight} from ${t.ref}. Priced at your rates.`, 'System', true);
       } else if (!lp.home) {
         lt.needsDriver = { at: now().toISOString(), why: `Out of town in ${ap.city}: arrange a local company`, outOfTown: true };
@@ -3466,7 +3473,7 @@
         t.driverId = null; t.vehicleId = null; t.offer = null; t.status = 'confirmed';
         t.needsDriver = { at: now().toISOString(), why: 'Customer changed the ride' }; t.passedBy = [];
       } else if (t.pickupAt !== oldPick && t.status === 'confirmed') { t.needsDriver = null; t.passedBy = []; }
-      reprice(t);
+      reprice(t, 'customer');
       if (t.flight) checkFlight(t, false);
       log(t, 'edited', ctx.user.name, changed.map(([l]) => l).join(', ') + (t.price.total !== oldTotal ? ` · price ${money(oldTotal)} → ${money(t.price.total)}` : ''));
       // The fare is already on the card: charge or refund the difference now.
@@ -3724,8 +3731,16 @@
       const t = db.trips.find((x) => x.id === a.id && x.driverId === ctx.user.id);
       if (!t) fail('Trip not found.', 404);
       if (t.status === 'completed' && t.payment.status === 'paid' && !onFile(t)) fail('This trip is closed and paid.');
-      t.waitMin = Math.min(600, Math.max(0, Math.round(num(a.waitMin, 0))));
-      if ('tolls' in a) t.tolls = Math.min(1000, Math.max(0, round2(num(a.tolls, 0))));
+      const waitMin = Math.min(600, Math.max(0, Math.round(num(a.waitMin, 0))));
+      const tolls = 'tolls' in a ? Math.min(1000, Math.max(0, round2(num(a.tolls, 0)))) : null;
+      // Paid ride: the chauffeur's wait only goes to the office. The price stays.
+      if (priceLocked(t)) {
+        t.driverReport = { waitMin, ...(tolls != null ? { tolls } : {}), at: now().toISOString(), by: ctx.user.name };
+        log(t, 'edited', ctx.user.name, `Chauffeur reported ${waitMin} min wait. Not charged: the ride is paid.`);
+        return tripView(t);
+      }
+      t.waitMin = waitMin;
+      if (tolls != null) t.tolls = tolls;
       reprice(t);
       return tripView(t);
     });
@@ -4093,6 +4108,10 @@
       // The office can change any ride, past ones included (Dawit 2026-11-08).
       const closed = ['completed', 'cancelled'].includes(t.status);
       const before = t.pickupAt, spBefore = JSON.stringify(specialOf(t));
+      // A paid ride keeps its price unless the office changes a charge or the route,
+      // vehicle or hours. A new time, name or note never changes the price.
+      const billKey = () => JSON.stringify([t.priceOverride, t.adjustment, t.waitMin, t.tolls, t.milesOverride, !!t.waiveExtras, t.accountId || null, t.pickup, t.dropoff, t.stopList, t.stopWaits, t.vehicleType, t.service, t.hours, t.childSeats, t.boosterSeats, !!t.meetGreet]);
+      const billBefore = billKey();
       if ('passengerEmail' in p) {
         p.passengerEmail = str(p.passengerEmail, 120).trim().toLowerCase();
         if (p.passengerEmail && !emailOk(p.passengerEmail)) fail('Enter a valid passenger email, or leave it blank.');
@@ -4133,7 +4152,7 @@
         if (t.payment.status !== 'paid') t.payment = { status: 'unpaid', method: t.accountId ? 'account' : cardsOn(ctx.company) ? 'card_on_file' : null, paidAt: null, ...(t.payment.charges ? { charges: t.payment.charges } : {}) };
         if (t.payment.method === 'card_on_file' && !t.cardToken) t.cardToken = randomId(6);
       }
-      reprice(t);
+      reprice(t, billKey() !== billBefore ? 'office' : '');
       if (t.flight) checkFlight(t, false);
       log(t, 'edited', ctx.user.name, closed ? 'Edited after the ride closed' : '');
       // A driver already on this ride hears about changes to the time, places or passenger.
@@ -4703,7 +4722,7 @@
       units.forEach(({ l, i }, k) => {
         const b = cleanBooking(c, { ...l, passengers: splitPax(l.passengers, l.count, i), passengerName: q.contact.name + (l.count > 1 ? ` (car ${i + 1} of ${l.count})` : ''), passengerPhone: l.phone || q.contact.phone, passengerEmail: q.contact.email, ...(!l.phone && 'smsOk' in q.contact ? { smsOk: q.contact.smsOk } : {}), notes: [`Quote ${q.number}${label ? ` (${label})` : ''}`, l.notes].filter(Boolean).join('. ') }, { allowPast: false });
         const t = newTrip(c, b, cust || null, q.source === 'online' ? 'online' : 'phone', by, '', true);
-        t.quoteId = q.id; t.quoteNumber = q.number; t.priceOverride = l.unitPrice; reprice(t);
+        t.quoteId = q.id; t.quoteNumber = q.number; t.priceOverride = l.unitPrice; reprice(t, 'new');
         if (q.src) t.src = clone(q.src);
         if (q.termsAgreed) t.termsAgreed = clone(q.termsAgreed);
         if (onFile(t) && q.card) t.card = clone(q.card);
@@ -5808,7 +5827,7 @@
         if (e.waitMin) t.waitMin = Math.min(600, Math.max(0, Math.round(num(t.waitMin, 0) + e.waitMin)));
         const extra = round2(num(e.tolls, 0) + num(e.parking, 0));
         if (extra) t.tolls = Math.min(1000, round2(num(t.tolls, 0) + extra));
-        reprice(t);
+        reprice(t, 'office');
         log(t, 'aff_extras', ctx.user.name, `Extras from ${o.toName} approved`);
       }
       return affRow(o);
