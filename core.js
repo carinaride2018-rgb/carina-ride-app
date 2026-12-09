@@ -689,10 +689,11 @@
     const stops = via.length || Math.max(0, Math.min(10, Math.round(num(b.stops, 0))));
     // A flat rate is all inclusive (Dawit 2026-11-02): gratuity, tax, surcharges and add-ons are in the
     // price. Only changes to the trip are added: stops on the way and waiting time.
-    // Car seats are charged on every ride, flat rates too; booster seats are free unless the company sets a price.
+    // Car seats and meet & greet are charged on every ride, flat rates too; booster seats are free unless the company sets a price.
     if (childSeats) { const a = round2(childSeats * num(ad.childSeat, 0)); addons += a; lines.push({ label: `Car seat, infant to 5 years × ${childSeats}`, amount: a, kind: 'addon' }); }
     if (boosterSeats) { const a = round2(boosterSeats * num(ad.boosterSeat, 0)); addons += a; lines.push({ label: `Booster seat, 6 to 8 years × ${boosterSeats}${a ? '' : ' (free)'}`, amount: a, kind: 'addon' }); }
-    if (b.meetGreet) { const a = isFlat ? 0 : round2(ad.meetGreet); addons += a; lines.push({ label: `Meet & greet inside${isFlat ? ' (included)' : ''}`, amount: a, kind: 'addon' }); }
+    // Meet & greet is charged on every ride, flat rates too (Dawit 2026-12-09: it showed $0 on flat rates).
+    if (b.meetGreet) { const a = round2(num(ad.meetGreet, 0)); addons += a; lines.push({ label: 'Meet & greet inside', amount: a, kind: 'addon' }); }
     if (stops && service !== 'hourly') {
       const defWait = num(ad.stopWait, 10), fee = num(ad.extraStop, 0);
       if (via.length) {
