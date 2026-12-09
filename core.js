@@ -3184,7 +3184,51 @@
     // Customer
     def('customer.accounts', ['customer'], false, (ctx) => {
       const acc = findAccount(ctx.company, ctx.user.accountId);
-      return acc && acc.active !== false ? [{ id: acc.id, name: acc.name, requirePo: !!acc.requirePo, reward: acc.reward === 'credit' ? 'credit' : 'discount', pct: acc.discountPct || 0 }] : [];
+      return acc && acc.active !== false ? [{ id: acc.id, name: acc.name, kind: acc.kind === 'family' ? 'family' : 'company', head: acc.headId === ctx.user.id, requirePo: !!acc.requirePo, reward: acc.reward === 'credit' ? 'credit' : 'discount', pct: acc.discountPct || 0 }] : [];
+    });
+    // Family account holder: the people on it, every ride on the bill, and the invoices.
+    const headAccount = (ctx) => {
+      const acc = findAccount(ctx.company, ctx.user.accountId);
+      if (!acc || acc.kind !== 'family' || acc.headId !== ctx.user.id) fail('Only the account holder can see this.', 403);
+      return acc;
+    };
+    def('customer.family', ['customer'], false, (ctx) => {
+      const acc = headAccount(ctx), c = ctx.company;
+      const rides = db.trips.filter((t) => t.accountId === acc.id && !t.officeDeleted).sort((x, y) => y.pickupAt.localeCompare(x.pickupAt)).slice(0, 300).map((t) => {
+        const by = t.customerId && findUser(t.customerId);
+        const inv = t.invoiceId && db.clientInvoices.find((i) => i.id === t.invoiceId);
+        return { id: t.id, ref: t.ref, pickupAt: t.pickupAt, status: t.status, passenger: t.passengerName || '', bookedBy: by ? by.name : '', pickup: t.pickup, dropoff: t.dropoff || '', hours: t.hours || 0, vehicleType: t.vehicleType, total: t.status === 'cancelled' ? round2(t.cancelFee || (t.noShow && t.noShow.fee) || 0) : t.price.total, invoice: inv && inv.status !== 'void' ? inv.number : '' };
+      });
+      const invoices = db.clientInvoices.filter((i) => i.accountId === acc.id && i.status !== 'void').sort((x, y) => y.issuedAt.localeCompare(x.issuedAt)).map(invView)
+        .map((i) => ({ id: i.id, number: i.number, issuedAt: i.issuedAt, dueAt: i.dueAt, from: i.from, through: i.through, total: i.total, rides: i.lines.length, status: i.status, overdue: i.overdue, payUrl: i.payUrl }));
+      const ub = unbilled(acc);
+      return {
+        account: { id: acc.id, name: acc.name, billingEmail: acc.billingEmail || ctx.user.email, autoInvoice: !!acc.autoInvoice, terms: acc.terms },
+        members: db.users.filter((u) => u.accountId === acc.id && u.role === 'customer').map((u) => ({ id: u.id, name: u.name, email: u.email, head: u.id === acc.headId, hasLogin: !!u.passHash })).sort((x, y) => (y.head - x.head) || x.name.localeCompare(y.name)),
+        rides, invoices, unbilledTotal: round2(ub.reduce((s, t) => s + t.price.total, 0)), unbilledCount: ub.length,
+      };
+    });
+    def('customer.familyMember', ['customer'], true, (ctx, a) => {
+      const acc = headAccount(ctx), c = ctx.company;
+      if (a.remove) {
+        const u = db.users.find((x) => x.id === a.remove && x.accountId === acc.id && x.role === 'customer');
+        if (!u) fail('Not found.', 404);
+        if (u.id === acc.headId) fail("You can't remove yourself. Ask the office to change the account holder.");
+        delete u.accountId;
+        return { removed: true };
+      }
+      const email = str(a.email, 120).toLowerCase(), name = str(a.name, 80);
+      if (!name) fail('Enter their name.');
+      if (!emailOk(email)) fail('Enter their email.');
+      let u = db.users.find((x) => x.companyId === c.id && x.email === email);
+      if (u && u.role !== 'customer') fail('That email belongs to a staff login.');
+      if (u && u.accountId === acc.id) fail(`${u.name} is already on the account.`);
+      if (u && u.accountId) fail(`${u.name} is on another account. Ask ${c.name} to move them.`);
+      if (u && u.agent) fail('That email is a travel agent login.');
+      if (!u) { u = { id: id('usr'), role: 'customer', companyId: c.id, email, name, phone: str(a.phone, 30), active: true, createdAt: now().toISOString() }; db.users.push(u); }
+      u.accountId = acc.id;
+      familyInvite(c, acc, u);
+      return { id: u.id, name: u.name, email: u.email, head: false, hasLogin: !!u.passHash };
     });
     // A customer who isn't on a company account asks the office to set up
     // business rides: the office approves it under Customers > Company accounts.
@@ -6580,7 +6624,7 @@
       const inv = db.clientInvoices.filter((i) => i.accountId === a.id && i.status !== 'void').map(invView);
       const open = inv.filter((i) => i.status === 'open');
       return {
-        ...clone(a), card: pubCard(a.card), bookers: db.users.filter((u) => u.accountId === a.id && u.role === 'customer').length,
+        ...clone(a), kind: a.kind === 'family' ? 'family' : 'company', headName: (a.headId && (findUser(a.headId) || {}).name) || '', card: pubCard(a.card), bookers: db.users.filter((u) => u.accountId === a.id && u.role === 'customer').length,
         unbilledCount: ub.length, unbilledTotal: round2(ub.reduce((s, t) => s + t.price.total, 0)),
         openBalance: round2(open.reduce((s, i) => s + i.total, 0)), overdueBalance: round2(open.filter((i) => i.overdue).reduce((s, i) => s + i.total, 0)),
         upcoming: db.trips.filter((t) => t.accountId === a.id && busyStatus(t.status)).length,
@@ -6591,15 +6635,16 @@
       const acc = ownAccount(ctx, a.id);
       return {
         account: accountSummary(acc),
-        bookers: db.users.filter((u) => u.accountId === acc.id && u.role === 'customer').map((u) => ({ ...pubUser(u), hasLogin: !!u.passHash })),
+        bookers: db.users.filter((u) => u.accountId === acc.id && u.role === 'customer').map((u) => ({ ...pubUser(u), hasLogin: !!u.passHash, head: acc.headId === u.id })),
         unbilled: unbilled(acc).sort((x, y) => x.pickupAt.localeCompare(y.pickupAt)).map(tripView),
         upcoming: db.trips.filter((t) => t.accountId === acc.id && busyStatus(t.status)).sort((x, y) => x.pickupAt.localeCompare(y.pickupAt)).map(tripView),
         invoices: db.clientInvoices.filter((i) => i.accountId === acc.id).sort((x, y) => y.issuedAt.localeCompare(x.issuedAt)).map(invView),
       };
     });
     def('dispatch.saveAccount', STAFF, true, (ctx, a) => {
+      const family = a.kind === 'family';
       const name = str(a.name, 80);
-      if (!name) fail('Enter the company name.');
+      if (!name) fail(family ? 'Enter the family name, for example Werede family.' : 'Enter the company name.');
       const dup = db.accounts.find((x) => x.companyId === ctx.company.id && x.id !== a.id && x.name.toLowerCase() === name.toLowerCase());
       if (dup) fail(`There is already an account called ${dup.name}.`);
       const email = str(a.billingEmail, 120).toLowerCase();
@@ -6608,6 +6653,21 @@
       if (!(disc >= 0 && disc <= 50)) fail('Discount must be between 0 and 50%.');
       const terms = Number(a.terms);
       const fields = { name, contact: str(a.contact, 80), billingEmail: email, phone: str(a.phone, 30), address: str(a.address, 200), taxId: str(a.taxId, 30), terms: ACCOUNT_TERMS.includes(terms) ? terms : 30, discountPct: round2(disc), reward: a.reward === 'credit' ? 'credit' : 'discount', requirePo: !!a.requirePo && a.requirePo !== 'false', autoInvoice: !!a.autoInvoice && a.autoInvoice !== 'false', directDeposit: !!a.directDeposit && a.directDeposit !== 'false', notes: str(a.notes, 400), active: a.active !== false && a.active !== 'false' };
+      // Family account (Dawit 2026-12-09): one monthly bill for everyone on it.
+      // The account holder gets the invoice; each member sees only their own rides.
+      let head = null;
+      if (family) {
+        Object.assign(fields, { kind: 'family', requirePo: false, reward: 'discount' });
+        const he = str(a.headEmail, 120).toLowerCase();
+        if (he) {
+          if (!emailOk(he)) fail("Enter the account holder's email.");
+          head = db.users.find((x) => x.companyId === ctx.company.id && x.email === he);
+          if (head && head.role !== 'customer') fail('That email belongs to a staff login.');
+          const other = head && head.accountId && head.accountId !== a.id && db.accounts.find((x) => x.id === head.accountId);
+          if (other) fail(`${head.name} is already on ${other.name}. Remove them there first.`);
+        } else if (!a.id || !ownAccount(ctx, a.id).headId) fail("Enter the account holder's email.");
+        if (!fields.billingEmail) fields.billingEmail = he || (findUser((a.id && ownAccount(ctx, a.id).headId) || '') || {}).email || '';
+      } else fields.kind = 'company';
       let acc;
       const was = a.id ? ownAccount(ctx, a.id).reward : null;
       // Credit counts from when it's switched on, not for rides already done.
@@ -6617,12 +6677,32 @@
       if (fields.autoInvoice && !wasAuto) fields.autoInvoiced = prevMonth(localParts(now().toISOString(), ctx.company.timezone).date).key;
       if (a.id) { acc = ownAccount(ctx, a.id); Object.assign(acc, fields); }
       else { acc = { id: id('acct'), companyId: ctx.company.id, createdAt: now().toISOString(), ...fields }; db.accounts.push(acc); }
+      if (head || (family && a.headEmail)) {
+        let isNew = false;
+        if (!head) {
+          head = { id: id('usr'), role: 'customer', companyId: ctx.company.id, email: str(a.headEmail, 120).toLowerCase(), name: str(a.headName, 80) || str(a.headEmail, 120).split('@')[0], phone: '', active: true, createdAt: now().toISOString() };
+          db.users.push(head); isNew = true;
+        }
+        const changed = acc.headId !== head.id;
+        head.accountId = acc.id; acc.headId = head.id;
+        if (changed) familyInvite(ctx.company, acc, head, isNew);
+      }
       return accountSummary(acc);
     });
+    // Email a family member: what the account is, and how to sign in.
+    function familyInvite(c, acc, u, isNew) {
+      const isHead = acc.headId === u.id;
+      const how = u.passHash ? `Sign in at ${siteOf(c)}#login.${c.slug} with ${u.email}.` : `Set your password here (works for ${WELCOME_DAYS} days): ${loginLink(u, 'welcome')}`;
+      mailUser(u, c.id, 'login', [`Hello ${u.name.split(' ')[0]},`, '', isHead
+        ? `${acc.name} is set up with ${c.name}. You are the account holder. Rides your family books go on one bill, emailed to you each month. Open the Family tab to add people and see the bill.`
+        : `You were added to ${acc.name} with ${c.name}. Your rides go on the family's monthly bill. Others on the account can't see your rides.`,
+      '', how, '', `Sincerely, ${c.name}`].join('\n'));
+    }
     def('dispatch.accountBooker', STAFF, true, async (ctx, a) => {
       const acc = ownAccount(ctx, a.accountId);
       if (a.remove) {
         const u = db.users.find((x) => x.id === a.remove && x.accountId === acc.id);
+        if (u && acc.headId === u.id) fail('That is the account holder. Change the account holder first (Edit account).');
         if (u) delete u.accountId;
         return true;
       }
@@ -6637,7 +6717,9 @@
       }
       const other = u.accountId && u.accountId !== acc.id && db.accounts.find((x) => x.id === u.accountId);
       if (other) fail(`${u.name} already books for ${other.name}. Remove them there first.`);
+      const fresh = u.accountId !== acc.id;
       u.accountId = acc.id;
+      if (fresh && acc.kind === 'family') familyInvite(ctx.company, acc, u);
       return pubUser(u);
     });
     // Customers asking for business rides (see customer.bizRequest).
