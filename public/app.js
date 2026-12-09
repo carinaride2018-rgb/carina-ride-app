@@ -2249,7 +2249,7 @@
               <label class="check"><input type="radio" name="payBy" value="agent" id="bk-payby-agent" ${state.payBy !== 'passenger' ? 'checked' : ''}><span>My card on file</span></label>
               <label class="check"><input type="radio" name="payBy" value="passenger" id="bk-payby-passenger" ${state.payBy === 'passenger' ? 'checked' : ''}><span>My client: text them a link to add their card</span></label></div></div></div>` : ''}
           ${dispatch ? `<label class="field"><span>Passenger email</span><input id="bk-email" name="passengerEmail" type="email" value="${esc(state.passengerEmail)}"><span class="hint">The confirmation goes here. It also links the trip to a customer account and applies their account discount.</span></label>` : ''}
-          ${biz ? `<div class="field" id="bk-bizf"><span>This ride is</span><div class="modesw" role="radiogroup" aria-label="Personal or business ride"><button type="button" role="radio" data-bkmode="personal" aria-checked="${!state.accountId}">Personal</button><button type="button" role="radio" data-bkmode="business" aria-checked="${!!state.accountId}">Business${biz.account ? `<span class="modesw-co">${esc(biz.account.name)}</span>` : ''}</button><span class="modesw-knob" aria-hidden="true"></span></div><div id="bk-biznote" class="small muted"></div></div>` : ''}
+          ${biz ? `<div class="field" id="bk-bizf"><span>This ride is</span><div class="modesw" role="radiogroup" aria-label="Personal or business ride"><button type="button" role="radio" data-bkmode="personal" aria-checked="${!state.accountId}">Personal</button><button type="button" role="radio" data-bkmode="business" aria-checked="${!!state.accountId}">${biz.account && biz.account.kind === 'family' ? 'Family' : 'Business'}${biz.account ? `<span class="modesw-co">${esc(biz.account.name)}</span>` : ''}</button><span class="modesw-knob" aria-hidden="true"></span></div><div id="bk-biznote" class="small muted"></div></div>` : ''}
           ${accts.length ? `<div class="grid3">
             <label class="field" ${biz ? 'hidden' : ''}><span>Bill to</span><select id="bk-acct" name="accountId"><option value="">${dispatch ? 'Passenger pays' : "I'll pay myself"}</option>${accts.map((a) => `<option value="${a.id}" ${state.accountId === a.id ? 'selected' : ''}>${esc(a.name)} (monthly invoice)</option>`).join('')}</select></label>
             <label class="field" data-acct><span id="bk-po-label">PO number</span><input id="bk-po" name="poNumber" value="${esc(state.poNumber)}" autocomplete="off"></label>
@@ -2300,7 +2300,7 @@
     const bizNote = (business) => {
       const el = $('#bk-biznote', form); if (!el) return;
       const r = session.user && session.user.bizRequest;
-      el.innerHTML = biz.account ? (business ? `Billed to ${esc(biz.account.name)} on the monthly invoice. Nothing goes on your card.` : 'Paid with your own card.')
+      el.innerHTML = biz.account ? (business ? (biz.account.kind === 'family' ? `Goes on the ${esc(biz.account.name)} monthly bill. Nothing goes on your card.` : `Billed to ${esc(biz.account.name)} on the monthly invoice. Nothing goes on your card.`) : 'Paid with your own card.')
         : business ? (r && r.status === 'pending' ? bizWaitText(r) + ' Until then, rides are personal.' : 'Business rides need a company account. <button class="linkbtn" type="button" id="bk-bizsetup">Set up business rides</button>') : '';
       const b = $('#bk-bizsetup', el); if (b) b.onclick = () => bizSetupModal(() => bizNote(true));
     };
@@ -3090,15 +3090,47 @@
     const curMode = () => picked || (bizAcct() ? 'business' : 'personal');
     const setMode = (m) => { picked = m; try { localStorage.setItem(modeKey, m); } catch (e) {} };
     const loadAccounts = async () => { if (!ui.accounts) ui.accounts = await api('customer.accounts'); return ui.accounts; };
-    const modeSwitch = () => AG ? '' : `<div class="modesw" role="radiogroup" aria-label="Personal or business"><button type="button" role="radio" data-mode="personal" aria-checked="${curMode() === 'personal'}">Personal</button><button type="button" role="radio" data-mode="business" aria-checked="${curMode() === 'business'}">Business${bizAcct() ? `<span class="modesw-co">${esc(bizAcct().name)}</span>` : ''}</button><span class="modesw-knob" aria-hidden="true"></span></div>`;
+    const famAcct = () => bizAcct() && bizAcct().kind === 'family' ? bizAcct() : null;
+    const modeSwitch = () => AG ? '' : `<div class="modesw" role="radiogroup" aria-label="Personal or ${famAcct() ? 'family' : 'business'}"><button type="button" role="radio" data-mode="personal" aria-checked="${curMode() === 'personal'}">Personal</button><button type="button" role="radio" data-mode="business" aria-checked="${curMode() === 'business'}">${famAcct() ? 'Family' : 'Business'}${bizAcct() ? `<span class="modesw-co">${esc(bizAcct().name)}</span>` : ''}</button><span class="modesw-knob" aria-hidden="true"></span></div>`;
     const wireMode = (v) => {
       $$('[data-mode]', v).forEach((b) => { b.onclick = () => { if (curMode() === b.dataset.mode) return; setMode(b.dataset.mode); draw(); }; });
       $$('[data-bizsetup]', v).forEach((b) => { b.onclick = () => bizSetupModal(draw); });
     };
     const draw = () => {
-      const v = shell({ tabs: AG ? [{ key: 'trips', label: 'Bookings' }, { key: 'book', label: 'Book a ride' }, { key: 'commission', label: 'Commission' }, { key: 'profile', label: 'Profile' }] : [{ key: 'trips', label: 'My trips' }, { key: 'book', label: 'Book a ride' }, { key: 'profile', label: 'Profile' }], active: tab, onTab: (t) => { tab = t; if (location.hash === '#account') history.replaceState(null, '', '#customer'); draw(); } });
-      if (tab === 'book') drawBook(v); else if (tab === 'commission' && AG) drawCommission(v); else if (tab === 'profile') drawProfile(v); else drawTrips(v);
+      const head = famAcct() && famAcct().head;
+      if (tab === 'family' && !head) tab = 'trips';
+      const v = shell({ tabs: AG ? [{ key: 'trips', label: 'Bookings' }, { key: 'book', label: 'Book a ride' }, { key: 'commission', label: 'Commission' }, { key: 'profile', label: 'Profile' }] : [{ key: 'trips', label: 'My trips' }, { key: 'book', label: 'Book a ride' }, ...(head ? [{ key: 'family', label: 'Family' }] : []), { key: 'profile', label: 'Profile' }], active: tab, onTab: (t) => { tab = t; if (location.hash === '#account') history.replaceState(null, '', '#customer'); draw(); } });
+      if (tab === 'book') drawBook(v); else if (tab === 'family' && head) drawFamily(v); else if (tab === 'commission' && AG) drawCommission(v); else if (tab === 'profile') drawProfile(v); else drawTrips(v);
     };
+    // Family account holder: who is on the account, every ride on the bill, and the invoices.
+    async function drawFamily(v) {
+      current = { poll: false };
+      v.innerHTML = '<p class="faint">Loading…</p>';
+      let d;
+      try { d = await api('customer.family'); } catch (e) { return showErr(v, e); }
+      const fa = d.account;
+      const stat = (r) => r.status === 'cancelled' ? 'Cancelled' : r.status === 'completed' ? (r.invoice ? `On ${esc(r.invoice)}` : 'Next bill') : 'Upcoming';
+      v.innerHTML = `<div class="pagehead"><div class="stack" style="gap:4px"><h1>${esc(fa.name)}</h1><p class="muted">One bill for everyone. ${fa.autoInvoice ? 'It is emailed to you on the 2nd of each month' : 'It is emailed to you'} at ${esc(fa.billingEmail)}. Others on the account see only their own rides.</p></div></div>
+        <div class="stack" style="max-width:860px">
+        <div class="tiles"><div class="tile"><span class="label">On the next bill</span><b class="num">${money(d.unbilledTotal)}</b><span class="small faint">${d.unbilledCount} ride${d.unbilledCount === 1 ? '' : 's'}</span></div>
+          <div class="tile"><span class="label">Unpaid bills</span><b class="num">${money(d.invoices.filter((i) => i.status === 'open').reduce((s2, i) => s2 + i.total, 0))}</b></div></div>
+        <section class="panel stack" id="fam-people"><h2>People on the account</h2>
+          ${d.members.map((u) => `<div class="spread small"><span><b>${esc(u.name)}</b>${u.head ? ' <span class="pill paid">You, account holder</span>' : ''} · <span class="mono">${esc(u.email)}</span>${u.hasLogin ? '' : ' <span class="faint">(not signed in yet)</span>'}</span>${u.head ? '' : `<button class="linkbtn small danger" type="button" data-famrm="${u.id}">Remove</button>`}</div>`).join('')}
+          <form class="row" id="fam-add" novalidate><input class="input grow" name="name" placeholder="Name" style="min-width:110px"><input class="input grow" name="email" type="email" placeholder="Email" style="min-width:150px"><button class="btn sm" type="submit">Add person</button></form>
+          <p class="small faint" style="margin:0">We email them a link to set a password. Their rides go on your bill.</p><div id="fam-err"></div></section>
+        <section class="panel stack"><h2>Bills</h2>
+          ${d.invoices.length ? `<div class="tablewrap"><table><thead><tr><th>Number</th><th>Date</th><th class="r">Rides</th><th class="r">Total</th><th></th></tr></thead><tbody>${d.invoices.map((i) => `<tr><td class="mono">${esc(i.number)}</td><td class="small">${esc(fmtDate(i.issuedAt))}</td><td class="r num">${i.rides}</td><td class="r num">${money(i.total)}</td><td>${i.status === 'paid' ? '<span class="pill paid">Paid</span>' : i.payUrl ? `<a class="btn brand sm" href="${esc(i.payUrl)}">Pay</a>` : `<span class="pill ${i.overdue ? 's-cancelled' : 's-assigned'}">${i.overdue ? 'Overdue' : 'Unpaid'}</span>`}</td></tr>`).join('')}</tbody></table></div>` : '<p class="small faint">No bills yet.</p>'}</section>
+        <section class="panel stack"><h2>All rides on the bill</h2>
+          ${d.rides.length ? `<div class="tablewrap"><table><thead><tr><th>Date</th><th>Who</th><th>Ride</th><th>Bill</th><th class="r">Amount</th></tr></thead><tbody>${d.rides.map((r) => `<tr><td class="small">${esc(fmtDT(r.pickupAt))}<br><span class="mono faint">${esc(r.ref)}</span></td><td>${esc(r.passenger || r.bookedBy)}${r.bookedBy && r.bookedBy !== r.passenger ? `<br><span class="small faint">Booked by ${esc(r.bookedBy)}</span>` : ''}</td><td class="small">${esc(r.pickup.split(',')[0])} → ${esc(r.dropoff ? r.dropoff.split(',')[0] : `${r.hours} h`)}</td><td class="small">${stat(r)}</td><td class="r num">${money(r.total)}</td></tr>`).join('')}</tbody></table></div>` : '<p class="small faint">No rides yet.</p>'}</section>
+        </div>`;
+      $('#fam-add', v).onsubmit = (e) => { e.preventDefault(); busy($('button', e.target), async () => {
+        try { const u = await api('customer.familyMember', formData(e.target)); toast(`${u.name} was added and emailed.`); drawFamily(v); } catch (err) { showErr($('#fam-err', v), err); }
+      }); };
+      $$('[data-famrm]', v).forEach((b) => { b.onclick = () => {
+        if (b.dataset.sure !== '1') { b.dataset.sure = '1'; b.textContent = 'Tap again to remove'; return; }
+        busy(b, async () => { try { await api('customer.familyMember', { remove: b.dataset.famrm }); toast('Removed.'); drawFamily(v); } catch (err) { toast(err.message, true); } });
+      }; });
+    }
     // Profile: details, ride preferences, card on file, password, account.
     function drawProfile(v) {
       current = { poll: false };
@@ -3234,7 +3266,7 @@
         const upcoming = trips.filter(isUp).reverse();
         const past = trips.filter((t) => !isUp(t));
         v.innerHTML = `
-          <div class="pagehead"><div class="stack" style="gap:4px"><h1>${AG ? 'Bookings' : 'My trips'}</h1><p class="muted">Hello ${esc(session.user.name.split(' ')[0])}. ${AG ? `Rides you booked for ${esc(AG.agency)} clients with ${esc(session.company.name)}.` : mode === 'business' ? (bizAcct() ? `Your business rides for ${esc(bizAcct().name)}.` : 'Your business rides.') : `Your personal rides with ${esc(session.company.name)}.`}</p>${modeSwitch()}</div>
+          <div class="pagehead"><div class="stack" style="gap:4px"><h1>${AG ? 'Bookings' : 'My trips'}</h1><p class="muted">Hello ${esc(session.user.name.split(' ')[0])}. ${AG ? `Rides you booked for ${esc(AG.agency)} clients with ${esc(session.company.name)}.` : mode === 'business' ? (famAcct() ? `Your rides on the ${esc(famAcct().name)} bill. Only you see them${famAcct().head ? ' here; the Family tab shows everyone' : ''}.` : bizAcct() ? `Your business rides for ${esc(bizAcct().name)}.` : 'Your business rides.') : `Your personal rides with ${esc(session.company.name)}.`}</p>${modeSwitch()}</div>
             <div class="row"><a class="btn" href="#request.${esc(session.company.slug)}">Book an event</a><button class="btn brand" type="button" id="new-trip">Book a ride</button></div></div>
           ${cr && (cr.balance > 0 || cr.account || cr.log.length) && !(bizAcct() && mode === 'business' && !cr.balance) ? `<div class="panel creditbox" id="cr-box"><div class="spread"><div class="stack" style="gap:2px"><span class="label">Business ride credit</span><b class="num" style="font-size:24px">${money(cr.balance)}</b></div>
               ${cr.balance > 0 ? '<button class="btn sm" type="button" id="cr-book">Use it on a ride</button>' : ''}</div>
@@ -3396,7 +3428,8 @@
         if (kind === 'rate') await busy(btn, async () => { try { await api('customer.rate', { id: t.id, stars: +btn.dataset.stars }); toast('Thanks for rating your ride.'); last = ''; refresh(); } catch (e) { toast(e.message, true); } });
       }
     }
-    draw();
+    // Load the account first so a family account holder sees the Family tab at once.
+    if (AG) draw(); else loadAccounts().then(draw, draw);
   }
 
   function payModal(t, done) {
@@ -6407,7 +6440,7 @@
     let custSub = 'people';
     function drawCustomers(v) {
       current = { poll: false };
-      v.innerHTML = `<div class="subtabs">${[['people', 'Customers'], ['agents', 'Travel agents'], ['accounts', 'Company accounts'], ...(P.customers ? [['invoices', 'Invoices']] : [])].map(([k, l]) => `<button type="button" data-sub="${k}" aria-pressed="${custSub === k}">${l}</button>`).join('')}</div><div id="cv"></div>`;
+      v.innerHTML = `<div class="subtabs">${[['people', 'Customers'], ['agents', 'Travel agents'], ['accounts', 'Accounts'], ...(P.customers ? [['invoices', 'Invoices']] : [])].map(([k, l]) => `<button type="button" data-sub="${k}" aria-pressed="${custSub === k}">${l}</button>`).join('')}</div><div id="cv"></div>`;
       $$('[data-sub]', v).forEach((b) => { b.onclick = () => { custSub = b.dataset.sub; drawCustomers(v); }; });
       const host = $('#cv', v);
       ({ people: customerList, agents: agentList, accounts: accountList, invoices: invoiceList })[custSub](host, () => drawCustomers(v));
@@ -6418,15 +6451,15 @@
       let list, reqs;
       try { [list, reqs] = await Promise.all([api('dispatch.accounts'), api('dispatch.bizRequests')]); } catch (e) { return showErr(host, e); }
       const owed = list.reduce((s2, a) => s2 + a.openBalance, 0), late = list.reduce((s2, a) => s2 + a.overdueBalance, 0), ub = list.reduce((s2, a) => s2 + a.unbilledTotal, 0);
-      host.innerHTML = `<div class="pagehead"><div class="stack" style="gap:4px"><h1>Company accounts</h1><p class="muted">Businesses that book on account and pay by monthly invoice. Their bookers' trips are billed to the account, with an optional PO number and cost center.</p></div><button class="btn primary" type="button" id="ac-add">Add account</button></div>
+      host.innerHTML = `<div class="pagehead"><div class="stack" style="gap:4px"><h1>Accounts</h1><p class="muted">Companies and families that pay by monthly invoice. Rides booked by people on an account go on its bill. On a family account each person sees only their own rides; the account holder gets the bill.</p></div><div class="row"><button class="btn" type="button" id="ac-addfam">Add family account</button><button class="btn primary" type="button" id="ac-add">Add company account</button></div></div>
         ${reqs.length ? `<div class="panel stack" id="biz-reqs" style="margin-bottom:14px"><b>Business rides requests</b><p class="small muted" style="margin:0">Customers who want rides billed to their company. Approve opens a company account (or uses one with the same name) and links them as a booker; you can set terms and discounts after.</p>
           ${reqs.map((r) => `<div class="bizreq spread" data-uid="${r.userId}"><div class="stack" style="gap:2px"><b>${esc(r.company)}</b><span class="small">${esc(r.name)} · ${esc(r.email)}${r.phone ? ' · ' + esc(r.phone) : ''}</span><span class="small faint">Invoices to ${esc(r.billingEmail)}${r.taxId ? ' · Tax ID ' + esc(r.taxId) : ''} · ${esc(fmtDate(r.at))}${r.note ? ' · ' + esc(r.note) : ''}</span></div>
             <div class="row"><button class="btn sm" type="button" data-bizno="${r.userId}">Decline</button><button class="btn primary sm" type="button" data-bizok="${r.userId}">Approve</button></div></div>`).join('')}</div>` : ''}
         <div class="tiles" style="margin-bottom:14px"><div class="tile"><span class="label">Not invoiced yet</span><b class="num">${money(ub)}</b></div><div class="tile"><span class="label">Invoiced, unpaid</span><b class="num">${money(owed)}</b></div><div class="tile"><span class="label">Overdue</span><b class="num ${late ? 'bad' : ''}">${money(late)}</b></div></div>
-        <div class="tablewrap"><table><thead><tr><th>Company</th><th>Terms</th><th class="r">Reward</th><th class="r">Bookers</th><th class="r">Upcoming</th><th class="r">Not invoiced</th><th class="r">Unpaid</th><th></th></tr></thead><tbody>
-        ${list.map((a) => `<tr class="click" data-id="${a.id}"><td><b>${esc(a.name)}</b>${a.active ? '' : ' <span class="pill off">Inactive</span>'}${a.requirePo ? ' <span class="pill">PO required</span>' : ''}<br><span class="small faint">${esc(a.billingEmail || 'No billing email')}</span></td>
+        <div class="tablewrap"><table><thead><tr><th>Account</th><th>Terms</th><th class="r">Reward</th><th class="r">People</th><th class="r">Upcoming</th><th class="r">Not invoiced</th><th class="r">Unpaid</th><th></th></tr></thead><tbody>
+        ${list.map((a) => `<tr class="click" data-id="${a.id}"><td><b>${esc(a.name)}</b>${a.kind === 'family' ? ' <span class="pill">Family</span>' : ''}${a.active ? '' : ' <span class="pill off">Inactive</span>'}${a.requirePo ? ' <span class="pill">PO required</span>' : ''}<br><span class="small faint">${esc(a.billingEmail || 'No billing email')}</span></td>
           <td class="small">${TERMS[a.terms]}</td><td class="r num">${rewardText(a, true)}</td><td class="r num">${a.bookers}</td><td class="r num">${a.upcoming}</td>
-          <td class="r num">${a.unbilledCount ? `${money(a.unbilledTotal)}<br><span class="small faint">${a.unbilledCount} trip${a.unbilledCount === 1 ? '' : 's'}</span>` : '—'}</td><td class="r num">${a.openBalance ? money(a.openBalance) : '—'}</td><td>${a.overdueBalance ? '<span class="pill s-cancelled">Overdue</span>' : ''}</td></tr>`).join('') || '<tr><td colspan="8" class="faint">No company accounts yet.</td></tr>'}
+          <td class="r num">${a.unbilledCount ? `${money(a.unbilledTotal)}<br><span class="small faint">${a.unbilledCount} trip${a.unbilledCount === 1 ? '' : 's'}</span>` : '—'}</td><td class="r num">${a.openBalance ? money(a.openBalance) : '—'}</td><td>${a.overdueBalance ? '<span class="pill s-cancelled">Overdue</span>' : ''}</td></tr>`).join('') || '<tr><td colspan="8" class="faint">No accounts yet.</td></tr>'}
         </tbody></table></div>`;
       $$('[data-bizok]', host).forEach((b) => { b.onclick = () => busy(b, async () => {
         try { const a = await api('dispatch.reviewBiz', { userId: b.dataset.bizok, approve: true }); toast(`Approved. ${a.name} is set up and the customer was emailed.`); redraw(); accountModal(a.id, redraw); } catch (e) { toast(e.message, true); }
@@ -6436,6 +6469,7 @@
         busy(b, async () => { try { await api('dispatch.reviewBiz', { userId: b.dataset.bizno, approve: false }); toast('Declined. The customer was emailed.'); redraw(); } catch (e) { toast(e.message, true); } });
       }; });
       $('#ac-add', host).onclick = () => accountForm(null, redraw);
+      $('#ac-addfam', host).onclick = () => accountForm({ kind: 'family', terms: 15, discountPct: 0, reward: 'discount', autoInvoice: true, active: true }, redraw);
       $$('tr[data-id]', host).forEach((r) => { r.onclick = () => accountModal(r.dataset.id, redraw); });
     }
     // Business reward: a % off each business ride, or the same % saved as
@@ -6443,22 +6477,26 @@
     const rewardText = (a, short) => !a.discountPct ? (short ? '—' : 'No discount') : a.reward === 'credit' ? `${a.discountPct}% ${short ? 'credit' : 'saved as credit for bookers’ personal rides'}` : `${a.discountPct}% ${short ? 'off' : 'discount'}`;
     function accountForm(a, done) {
       a = a || { terms: 30, discountPct: 6, reward: 'discount', active: true };
+      const fam = a.kind === 'family';
       const m = openModal({
-        title: a.id ? `Edit ${a.name}` : 'New company account',
-        body: `<form id="af" class="stack" novalidate>
-          <label class="field"><span>Company name</span><input name="name" value="${esc(a.name || '')}" required></label>
-          <div class="grid2"><label class="field"><span>Billing contact</span><input name="contact" value="${esc(a.contact || '')}"></label>
+        title: a.id ? `Edit ${a.name}` : fam ? 'New family account' : 'New company account',
+        body: `<form id="af" class="stack" novalidate><input type="hidden" name="kind" value="${fam ? 'family' : 'company'}">
+          <label class="field"><span>${fam ? 'Family name' : 'Company name'}</span><input name="name" value="${esc(a.name || '')}" ${fam ? 'placeholder="Werede family"' : ''} required></label>
+          ${fam ? `<div class="grid2"><label class="field"><span>Account holder's name</span><input name="headName" value="${esc(a.headName || '')}"></label>
+            <label class="field"><span>Account holder's email</span><input name="headEmail" type="email" value="" placeholder="${a.id ? 'Leave blank to keep ' + esc(a.headName || 'the current holder') : ''}"><span class="hint">They get the monthly bill and a sign-in link.</span></label></div>` : ''}
+          <div class="grid2" ${fam ? 'hidden' : ''}><label class="field"><span>Billing contact</span><input name="contact" value="${esc(a.contact || '')}"></label>
             <label class="field"><span>Billing email</span><input name="billingEmail" type="email" value="${esc(a.billingEmail || '')}"><span class="hint">Invoices are emailed here.</span></label></div>
           <div class="grid2"><label class="field"><span>Phone</span><input name="phone" value="${esc(a.phone || '')}"></label>
             <label class="field"><span>Billing address</span><input name="address" value="${esc(a.address || '')}"></label></div>
-          <div class="grid2"><label class="field"><span>Tax ID / EIN <span class="faint">(optional)</span></span><input name="taxId" value="${esc(a.taxId || '')}" placeholder="12-3456789" autocomplete="off"><span class="hint">Shown on invoices.</span></label>
+          <div class="grid2"><label class="field" ${fam ? 'hidden' : ''}><span>Tax ID / EIN <span class="faint">(optional)</span></span><input name="taxId" value="${esc(a.taxId || '')}" placeholder="12-3456789" autocomplete="off"><span class="hint">Shown on invoices.</span></label>
           <label class="field"><span>Payment terms</span><select name="terms">${Object.entries(TERMS).map(([k, l]) => `<option value="${k}" ${Number(k) === a.terms ? 'selected' : ''}>${l}</option>`).join('')}</select></label></div>
-          <div class="grid2"><label class="field"><span>Business reward</span><select name="reward" id="af-reward"><option value="discount" ${a.reward !== 'credit' ? 'selected' : ''}>Discount on business rides</option><option value="credit" ${a.reward === 'credit' ? 'selected' : ''}>Credit for the booker’s personal rides</option></select></label>
-            <label class="field"><span>Reward (%)</span><input name="discountPct" type="number" min="0" max="50" step="0.5" value="${a.discountPct || 0}"><span class="hint" id="af-rhint"></span></label></div>
-          <label class="switch"><input type="checkbox" name="requirePo" ${a.requirePo ? 'checked' : ''}><span>Require a PO number on every booking</span></label>
-          <label class="switch"><input type="checkbox" name="autoInvoice" ${a.autoInvoice ? 'checked' : ''}><span>Send the invoice by itself at the end of each month</span></label><span class="hint">On the 2nd at 8 AM, one invoice for last month’s completed trips goes to the billing email, with a printable PDF.</span>
+          ${fam ? `<label class="field" style="max-width:220px"><span>Discount (%)</span><input name="discountPct" type="number" min="0" max="50" step="0.5" value="${a.discountPct || 0}"><span class="hint">Taken off every ride on this account.</span></label>` : ''}
+          <div class="grid2" ${fam ? 'hidden' : ''}><label class="field"><span>Business reward</span><select ${fam ? '' : 'name="reward"'} id="af-reward"><option value="discount" ${a.reward !== 'credit' ? 'selected' : ''}>Discount on business rides</option><option value="credit" ${a.reward === 'credit' ? 'selected' : ''}>Credit for the booker’s personal rides</option></select></label>
+            <label class="field"><span>Reward (%)</span><input ${fam ? '' : 'name="discountPct"'} type="number" min="0" max="50" step="0.5" value="${a.discountPct || 0}"><span class="hint" id="af-rhint"></span></label></div>
+          <label class="switch" ${fam ? 'hidden' : ''}><input type="checkbox" name="requirePo" ${a.requirePo ? 'checked' : ''}><span>Require a PO number on every booking</span></label>
+          <label class="switch"><input type="checkbox" name="autoInvoice" ${a.autoInvoice ? 'checked' : ''}><span>Send the invoice by itself at the end of each month</span></label><span class="hint">On the 2nd at 8 AM, one invoice for last month’s completed trips goes to the ${fam ? 'account holder' : 'billing email'}, with a printable PDF.</span>
           <label class="switch"><input type="checkbox" name="directDeposit" ${a.directDeposit ? 'checked' : ''}><span>Pays by direct deposit (no pay-online link on invoices)</span></label>
-          <label class="switch"><input type="checkbox" name="active" ${a.active !== false ? 'checked' : ''}><span>Active (bookers can bill this account)</span></label>
+          <label class="switch"><input type="checkbox" name="active" ${a.active !== false ? 'checked' : ''}><span>Active (${fam ? 'family members' : 'bookers'} can bill this account)</span></label>
           <label class="field"><span>Notes</span><textarea name="notes">${esc(a.notes || '')}</textarea></label>
           <div id="af-err"></div></form>`,
         footer: '<button class="btn" type="button" data-close>Cancel</button><button class="btn primary" type="button" id="af-save">Save</button>',
@@ -6489,9 +6527,9 @@
           <div class="panel stack"><h2>Invoices</h2>
             ${d.invoices.length ? `<div class="tablewrap"><table><thead><tr><th>Number</th><th>Issued</th><th>Due</th><th class="r">Trips</th><th class="r">Total</th><th>Status</th></tr></thead><tbody>${d.invoices.map((i) => `<tr class="click" data-inv="${i.id}"><td class="mono">${esc(i.number)}</td><td class="small">${esc(fmtDate(i.issuedAt))}</td><td class="small">${esc(fmtDate(i.dueAt))}</td><td class="r num">${i.lines.length}</td><td class="r num">${money(i.total)}</td><td>${invPill(i)}</td></tr>`).join('')}</tbody></table></div>` : '<p class="small faint">No invoices yet.</p>'}</div>
           <div class="grid2">
-            <div class="panel stack"><h2>Bookers</h2><p class="small muted">People who can bill this account when they book online. Phone bookings can bill it from the booking form.</p>
-              ${d.bookers.map((u) => `<div class="spread small"><span><b>${esc(u.name)}</b> · <span class="mono">${esc(u.email)}</span>${u.hasLogin ? '' : ' <span class="faint">(no login yet)</span>'}${u.credit ? ` · <span class="pill paid">${money(u.credit)} credit</span>` : ''}</span><button class="linkbtn small" type="button" data-rmb="${u.id}">Remove</button></div>`).join('') || '<p class="small faint">No bookers yet.</p>'}
-              <form class="row" id="am-addb" novalidate><input class="input grow" name="name" placeholder="Name" style="min-width:110px"><input class="input grow" name="email" type="email" placeholder="Email" style="min-width:150px"><button class="btn sm" type="submit">Add booker</button></form><div id="am-err"></div></div>
+            <div class="panel stack"><h2>${a.kind === 'family' ? 'Family members' : 'Bookers'}</h2><p class="small muted">${a.kind === 'family' ? 'Each person books with their own login and sees only their own rides. The account holder gets the bill and sees every ride on it.' : 'People who can bill this account when they book online. Phone bookings can bill it from the booking form.'}</p>
+              ${d.bookers.map((u) => `<div class="spread small"><span><b>${esc(u.name)}</b>${u.head ? ' <span class="pill paid">Account holder</span>' : ''} · <span class="mono">${esc(u.email)}</span>${u.hasLogin ? '' : ' <span class="faint">(no login yet)</span>'}${u.credit ? ` · <span class="pill paid">${money(u.credit)} credit</span>` : ''}</span>${u.head ? '' : `<button class="linkbtn small" type="button" data-rmb="${u.id}">Remove</button>`}</div>`).join('') || '<p class="small faint">No bookers yet.</p>'}
+              <form class="row" id="am-addb" novalidate><input class="input grow" name="name" placeholder="Name" style="min-width:110px"><input class="input grow" name="email" type="email" placeholder="Email" style="min-width:150px"><button class="btn sm" type="submit">${a.kind === 'family' ? 'Add person' : 'Add booker'}</button></form><div id="am-err"></div></div>
             <div class="panel stack"><h2>Upcoming trips</h2>${d.upcoming.length ? d.upcoming.map((t) => `<div class="spread small"><span>${esc(fmtDT(t.pickupAt))} · ${esc(t.passengerName)}</span><span class="mono faint">${esc(t.ref)}</span></div>`).join('') : '<p class="small faint">None booked.</p>'}</div>
           </div></div>`,
       });
@@ -6508,7 +6546,7 @@
       if (crm) crm.onclick = () => { if (!crm.dataset.armed) { crm.dataset.armed = '1'; crm.textContent = 'Click again to remove'; return; } busy(crm, async () => { try { await api('dispatch.removeAccountCard', { id: aid }); toast('Backup card removed.'); reopen(); } catch (err) { toast(err.message, true); } }); };
       $$('[data-rmb]', m).forEach((b) => { b.onclick = () => busy(b, async () => { try { await api('dispatch.accountBooker', { accountId: aid, remove: b.dataset.rmb }); reopen(); } catch (err) { toast(err.message, true); } }); });
       $('#am-addb', m).onsubmit = (e) => { e.preventDefault(); busy($('button', e.target), async () => {
-        try { const u = await api('dispatch.accountBooker', { accountId: aid, ...formData(e.target) }); toast(`${u.name} can now book on this account.`); reopen(); } catch (err) { showErr($('#am-err', m), err); }
+        try { const u = await api('dispatch.accountBooker', { accountId: aid, ...formData(e.target) }); toast(`${u.name} can now book on this account${a.kind === 'family' ? ' and was emailed' : ''}.`); reopen(); } catch (err) { showErr($('#am-err', m), err); }
       }); };
     }
     async function invoiceModal(iid, done) {
