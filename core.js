@@ -6741,15 +6741,15 @@
     }
     // The pay-online link for an invoice (#inv.<token>): no login needed.
     const invPayUrl = (c, inv) => { if (!inv.payToken) inv.payToken = randomId(12); return `${linkBase(c)}#inv.${inv.payToken}`; };
-    function sendInvoice(c, acc, inv) {
-      const to = (inv.billTo && inv.billTo.email) || (acc && (acc.billingEmail || (db.users.find((u) => u.accountId === acc.id) || {}).email));
+    function sendInvoice(c, acc, inv, toEmail) {
+      const to = toEmail || (inv.billTo && inv.billTo.email) || (acc && (acc.billingEmail || (db.users.find((u) => u.accountId === acc.id) || {}).email));
       if (!to) return false;
       const who = (inv.billTo && inv.billTo.name) || (acc && acc.name) || '';
       const due = inv.terms ? fmtLocal(inv.dueAt, c, true).replace(/,? \d+:\d+.*$/, '') : 'On receipt';
       const rides = inv.lines.map((l) => `${l.ref}: ${fmtLocal(l.date, c, true)}, ${l.passenger ? `${l.passenger}, ` : ''}${l.route}${l.po ? `, PO ${l.po}` : ''}: $${money(l.amount)}`);
       const pay = acc && acc.directDeposit ? (inv.status === 'open' ? ['', 'Payment: direct deposit.'] : []) : inv.status === 'open' && cardsOn(c) ? ['', inv.group ? PAY_WARNING : 'Pay this invoice online.', `Payment link: ${invPayUrl(c, inv)}`] : [];
       db.messages.unshift({ id: id('msg'), companyId: c.id, tripId: null, ref: inv.number, at: now().toISOString(), recipient: to, channel: 'email', kind: 'invoice',
-        body: [`${c.name}:`, `Bill to: ${who}`, `Rides: ${inv.lines.length}`, `Total: $${money(inv.total)}`, `Due: ${due}`, '', ...rides, ...pay, '', `${c.phone ? `Questions? Call ${c.phone}.` : ''}`, `Sincerely, ${c.name} Team`].join('\n').replace(/\n{3,}/g, '\n\n') });
+        body: [`${c.name}:`, `Bill to: ${who}`, `Rides: ${inv.lines.length}`, `Total: $${money(inv.total)}`, inv.status === 'paid' ? 'Status: Paid' : `Due: ${due}`, '', ...rides, ...pay, '', `${c.phone ? `Questions? Call ${c.phone}.` : ''}`, `Sincerely, ${c.name} Team`].join('\n').replace(/\n{3,}/g, '\n\n') });
       inv.sentTo = to; inv.sentAt = now().toISOString();
       return true;
     }
@@ -6798,7 +6798,10 @@
         if (payMode === 'demo') acctChargeDone(inv, acc.card.last4 === '0341' ? { ok: false, error: 'Card declined' } : { ok: true, ref: `demo_${randomId(5)}` });
       } else if (a.action === 'send') {
         if (inv.status === 'void') fail('This invoice is void.');
-        if (!sendInvoice(ctx.company, acc, inv)) fail(`${(inv.billTo && inv.billTo.name) || (acc && acc.name) || 'This customer'} has no email. Add one first.`);
+        // Resend to the same email, or to one the office types in (Dawit 2026-12-09).
+        const to = str(a.to, 120).trim().toLowerCase();
+        if (to && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) fail('Enter a valid email.');
+        if (!sendInvoice(ctx.company, acc, inv, to)) fail(`${(inv.billTo && inv.billTo.name) || (acc && acc.name) || 'This customer'} has no email. Add one first.`);
       } else fail('Unknown action.');
       return invView(inv);
     });
