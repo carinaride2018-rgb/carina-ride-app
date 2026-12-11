@@ -3402,18 +3402,31 @@
       }
       async function act(kind, t, btn) {
         if ((kind === 'again' || kind === 'back') && t) { ui.again = { t, back: kind === 'back' }; tab = 'book'; draw(); window.scrollTo(0, 0); return; }
-        if (kind === 'cancel') {
-          const fee = t.cancelTerms && t.cancelTerms.fee;
-          if (!btn.dataset.armed) { btn.dataset.armed = '1'; btn.textContent = fee ? `Tap again to cancel (${money(fee)} fee)` : 'Tap again to cancel'; setTimeout(() => { if (btn.isConnected) { delete btn.dataset.armed; btn.textContent = 'Cancel ride'; } }, 5000); return; }
-          await busy(btn, async () => { try { await api('customer.cancel', { id: t.id, acceptFee: !!fee }); toast(fee ? `${t.ref} cancelled. Late cancellation fee ${money(fee)}.` : `${t.ref} cancelled.`); last = ''; refresh(); } catch (e) { toast(e.message, true); } });
-        }
-        if (kind === 'cancelseries') {
-          if (!btn.dataset.armed) { btn.dataset.armed = '1'; btn.textContent = 'Tap again to cancel the rest'; setTimeout(() => { if (btn.isConnected) { delete btn.dataset.armed; btn.textContent = 'Cancel this and later rides'; } }, 5000); return; }
-          await busy(btn, async () => {
-            const go = (acceptFee) => api('customer.cancelSeries', { id: t.id, acceptFee });
-            try { const n = await go(false); toast(`Cancelled ${n} ride${n === 1 ? '' : 's'} from ${t.ref} on.`); }
-            catch (e) { if (e.status === 409 && confirm(e.message + ' Cancel anyway?')) { try { const n = await go(true); toast(`Cancelled ${n} ride${n === 1 ? '' : 's'}.`); } catch (e2) { toast(e2.message, true); } } else if (e.status !== 409) toast(e.message, true); }
-            last = ''; refresh();
+        if (kind === 'cancel' || kind === 'cancelseries') {
+          const series = kind === 'cancelseries', fee = !series && t.cancelTerms && t.cancelTerms.fee;
+          const cm = openModal({ title: series ? 'Cancel this and later rides' : `Cancel ride ${t.ref}`,
+            body: `<form id="cx-form" class="stack" novalidate>
+              ${fee ? `<p class="small">Free cancellation has ended. Cancelling now has a <b>${money(fee)}</b> fee.</p>` : ''}
+              <label class="field"><span>Reason for cancelling</span><textarea class="input" name="reason" rows="3" maxlength="300"></textarea></label>
+              <div id="cx-err"></div></form>`,
+            footer: `<button class="btn" type="button" data-close>Keep my ride</button><button class="btn danger" type="button" id="cx-go">${series ? 'Cancel rides' : 'Cancel ride'}</button>` });
+          $('[data-close]', cm).onclick = closeModal;
+          $('#cx-form', cm).onsubmit = (e) => e.preventDefault();
+          $('#cx-go', cm).onclick = (e) => busy(e.currentTarget, async () => {
+            const reason = $('#cx-form [name=reason]', cm).value.trim(), err = $('#cx-err', cm);
+            if (!reason) return showErr(err, 'Write the reason for cancelling.');
+            try {
+              if (series) {
+                const go = (acceptFee) => api('customer.cancelSeries', { id: t.id, acceptFee, reason });
+                let n;
+                try { n = await go(false); } catch (x) { if (x.status === 409 && confirm(x.message + ' Cancel anyway?')) n = await go(true); else if (x.status === 409) return; else throw x; }
+                toast(`Cancelled ${n} ride${n === 1 ? '' : 's'} from ${t.ref} on.`);
+              } else {
+                await api('customer.cancel', { id: t.id, acceptFee: !!fee, reason });
+                toast(fee ? `${t.ref} cancelled. Late cancellation fee ${money(fee)}.` : `${t.ref} cancelled.`);
+              }
+              closeModal(); last = ''; refresh();
+            } catch (x) { showErr(err, x); }
           });
         }
         if (kind === 'edit') await editRide(t);
@@ -4726,7 +4739,7 @@
             </div>` : ''}
             ${t.noShowAsk && t.status === 'arrived' ? `<div class="sidebox nsask stack"><b>No-show to confirm</b><p class="small">${esc(t.noShowAsk.by)} waited ${t.noShowAsk.waitedMin} min and can't find ${esc(t.passengerName || 'the passenger')}.${t.noShowAsk.note ? ` “${esc(t.noShowAsk.note)}”` : ''}</p>
               <div class="row"><button class="btn sm danger" type="button" id="te-nsyes">Confirm no-show</button><button class="btn sm" type="button" id="te-nsno">Keep waiting</button></div></div>` : ''}
-            ${!t.farmout || t.farmout.done ? `<div class="sidebox"><div class="spread"><span class="label">Status</span>${pill(t)}</div>
+            ${!t.farmout || t.farmout.done ? `<div class="sidebox"><div class="spread"><span class="label">Status</span>${pill(t)}</div>${t.status === 'cancelled' && t.cancel ? `<p class="small" style="margin:0"><b>Cancelled by:</b> ${esc(t.cancel.who)}${t.cancel.by && t.cancel.by !== t.cancel.who && !t.cancel.staff ? ` (${esc(t.cancel.by)})` : ''}<br><b>Reason:</b> ${esc(t.cancel.reason || '-')}<br><span class="faint">${esc(fmtDT(t.cancel.at))}${t.cancel.staff && t.cancel.by ? ` · entered by ${esc(t.cancel.by)}` : ''}</span></p>` : ''}
               ${t.status === 'assigned' && t.offer && t.driver ? `<p class="small offertag">Waiting for ${esc(t.driver.name)} to accept · ${minsLeft(t.offer.expiresAt)} min left</p>` : ''}
               ${t.special && t.special.items.length ? `<div class="spbox ${t.special.pending ? 'need' : ''}"><b>Special requests</b><ul>${t.special.items.map((x) => `<li>${esc(x)}</li>`).join('')}</ul><span class="small ${t.special.ackAt ? 'spok' : ''}">${t.special.ackAt ? `✓ Confirmed by ${esc(t.special.ackBy || 'the driver')}, ${esc(fmtDT(t.special.ackAt))}` : t.driver ? `Not confirmed by ${esc(t.driver.name)} yet${t.special.changed ? ' after the change' : ''}.` : 'No driver yet. The driver must confirm these.'}</span></div>` : ''}
               ${t.status === 'confirmed' && t.needsDriver ? `<p class="small needtag">Needs a driver: ${esc(t.needsDriver.why)}</p>` : ''}
@@ -4758,8 +4771,12 @@
             </div>
             <div class="sidebox"><span class="label">History</span><ul class="timeline">${t.history.slice().reverse().map((h) => `<li><span class="mono">${esc(fmtDT(h.at))}</span><span>${esc(C.STATUS_LABELS[h.status] || HIST_LABELS[h.status] || h.status)}${h.by ? ' · ' + esc(h.by) : ''}${h.note ? ' · ' + esc(h.note) : ''}</span></li>`).join('')}</ul></div>
             ${t.rating ? `<div class="sidebox"><span class="label">Customer rating</span><span class="stars">${stars(t.rating.stars)}</span>${t.rating.comment ? `<p class="small">${esc(t.rating.comment)}</p>` : ''}</div>` : ''}
-            ${!closed && t.pay && t.cancelTerms && t.cancelTerms.fee ? `<label class="check small"><input type="checkbox" id="te-keepfee"> <span>Keep the ${money(t.cancelTerms.fee)} late-cancellation fee (free cancellation ended ${esc(fmtDT(t.cancelTerms.freeUntil))}). Otherwise the card is refunded in full.</span></label>` : ''}
-            ${!closed ? '<button class="btn danger" type="button" id="te-cancel">Cancel this trip</button>' : ''}
+            ${!closed ? `<div class="sidebox" id="te-cxbox"><span class="label">Cancel this trip</span>
+              <label class="field"><span>Who is cancelling?</span><select id="te-cxwho" class="input"><option value="">Choose</option>${(C.CANCEL_WHO || []).map((w) => `<option>${esc(w)}</option>`).join('')}</select></label>
+              <label class="field"><span>Reason for cancelling</span><textarea id="te-cxwhy" class="input" rows="2" maxlength="300"></textarea></label>
+              ${t.pay && t.cancelTerms && t.cancelTerms.fee ? `<label class="check small"><input type="checkbox" id="te-keepfee"> <span>Keep the ${money(t.cancelTerms.fee)} late-cancellation fee (free cancellation ended ${esc(fmtDT(t.cancelTerms.freeUntil))}). Otherwise the card is refunded in full.</span></label>` : ''}
+              <div id="te-cxerr"></div>
+              <button class="btn danger" type="button" id="te-cancel">Cancel this trip</button></div>` : ''}
             ${t.series ? `<div class="sidebox"><span class="label">Repeating ride</span><p class="small">Ride ${t.series.n} of ${t.series.of}, every ${esc(t.series.days.map((d) => d[0].toUpperCase() + d.slice(1, 3)).join(', '))} until ${esc(fmtDay(t.series.until))}.</p>${!closed ? '<button class="btn sm" type="button" id="te-cancelseries">Cancel this and all later rides</button>' : ''}</div>` : ''}
           </div></div>`,
       });
@@ -4868,7 +4885,7 @@
       const nsb = $('#te-noshow', m); if (nsb) nsb.onclick = () => noShowModal(t, 'dispatch.noShow', reopen);
       const nsy = $('#te-nsyes', m); if (nsy) nsy.onclick = () => noShowModal(t, 'dispatch.noShow', reopen);
       const nsn = $('#te-nsno', m); if (nsn) nsn.onclick = () => busy(nsn, async () => { try { await api('dispatch.noShowNo', { id: t.id }); toast(`Told the driver to keep waiting on ${t.ref}.`); reopen(); } catch (err) { toast(err.message, true); } });
-      const ss = $('#te-setstatus', m); if (ss) ss.onclick = (e) => busy(e.currentTarget, async () => {
+      const ss = $('#te-setstatus', m); if (ss) ss.onclick = (e) => $('#te-status', m).value === 'cancelled' && t.status !== 'cancelled' && $('#te-cxbox', m) ? (toast('Fill in who is cancelling and the reason, then press Cancel this trip.'), $('#te-cxbox', m).scrollIntoView({ block: 'center' }), $('#te-cxwho', m).focus()) : busy(e.currentTarget, async () => {
         try { await api('dispatch.setStatus', { id, status: $('#te-status', m).value }); toast('Status updated.'); reopen(); } catch (err) { toast(err.message, true); }
       });
       const cc = $('#te-charge', m); if (cc) cc.onclick = (e) => busy(e.currentTarget, async () => {
@@ -4880,15 +4897,25 @@
       $$('[data-pay]', m).forEach((b) => { b.onclick = () => busy(b, async () => {
         try { await api('dispatch.markPaid', b.dataset.pay === 'unpaid' ? { id, unpaid: true } : { id, method: b.dataset.pay }); toast('Payment updated.'); reopen(); } catch (err) { toast(err.message, true); }
       }); });
+      // Who is cancelling and why: both needed before a cancel goes through.
+      const cxRead = () => {
+        const who = ($('#te-cxwho', m) || {}).value || '', reason = (($('#te-cxwhy', m) || {}).value || '').trim(), err = $('#te-cxerr', m);
+        const bad = !who ? 'Choose who is cancelling.' : !reason ? 'Write the reason for cancelling.' : '';
+        if (bad) { showErr(err, bad); $('#te-cxbox', m).scrollIntoView({ block: 'center' }); ($(!who ? '#te-cxwho' : '#te-cxwhy', m) || {}).focus?.(); return null; }
+        if (err) err.innerHTML = '';
+        return { cancelBy: who, reason, keepFee: !!($('#te-keepfee', m) || {}).checked };
+      };
       const cs = $('#te-cancelseries', m);
       if (cs) cs.onclick = () => {
+        const r = cxRead(); if (!r) return;
         if (!cs.dataset.armed) { cs.dataset.armed = '1'; cs.textContent = 'Click again to cancel the rest of the series'; return; }
-        busy(cs, async () => { try { const n = await api('dispatch.cancelSeries', { id, keepFee: !!($('#te-keepfee', m) || {}).checked }); toast(`Cancelled ${n} ride${n === 1 ? '' : 's'}. The passenger has been told.`); closeModal(); } catch (err) { toast(err.message, true); } });
+        busy(cs, async () => { try { const n = await api('dispatch.cancelSeries', { id, ...r }); toast(`Cancelled ${n} ride${n === 1 ? '' : 's'}. The passenger has been told.`); closeModal(); } catch (err) { toast(err.message, true); } });
       };
       const cx = $('#te-cancel', m);
       if (cx) cx.onclick = () => {
+        const r = cxRead(); if (!r) return;
         if (!cx.dataset.armed) { cx.dataset.armed = '1'; cx.textContent = 'Click again to cancel the trip'; return; }
-        busy(cx, async () => { try { await api('dispatch.setStatus', { id, status: 'cancelled', keepFee: !!($('#te-keepfee', m) || {}).checked }); toast(`${t.ref} cancelled. The passenger has been told.`); closeModal(); } catch (err) { toast(err.message, true); } });
+        busy(cx, async () => { try { await api('dispatch.setStatus', { id, status: 'cancelled', ...r }); toast(`${t.ref} cancelled. The passenger has been told.`); closeModal(); } catch (err) { toast(err.message, true); } });
       };
     }
 
@@ -5421,7 +5448,7 @@
         $('#t-list', v).innerHTML = trips.length ? `<div class="tablewrap"><table><thead><tr><th title="Tick reservations to put on one invoice"></th><th>Pickup</th><th>Ref</th><th>Passenger</th><th>Route</th><th>Vehicle</th><th>Driver</th><th>Status</th><th class="r">Total</th><th></th></tr></thead><tbody>
           ${trips.map((t) => `${dayHead(t)}<tr class="click" data-id="${t.id}"><td>${invOk(t) ? `<input type="checkbox" data-sel="${t.id}" aria-label="Put ${esc(t.ref)} on an invoice" ${sel.has(t.id) ? 'checked' : ''}>` : ''}</td><td class="mono small" style="white-space:nowrap">${esc(fmtDT(t.pickupAt))}</td><td class="mono small">${esc(t.ref)}</td><td>${esc(t.passengerName)}</td>
             <td class="small" style="min-width:220px">${esc(t.pickup)}${t.dropoff ? `<br><span class="faint">→ ${esc(t.dropoff)}</span>` : ''}${t.flight ? `<br><span class="mono faint">✈ ${esc(t.flight)}</span>` : ''}</td><td class="small">${esc(t.vehicle ? t.vehicle.name : t.vehicleType)}</td>
-            <td class="small">${t.driver ? esc(t.driver.name) : '<span class="warntext">Unassigned</span>'}</td><td>${pill(t)}</td><td class="r num">${money(t.price.total)}<br>${payPill(t)}</td><td>${canReturn(t) ? `<button class="btn sm nowrap" type="button" data-ret="${t.id}" title="Book the ride back for ${esc(t.passengerName)}">↩ Return</button>` : ''}<button class="btn sm nowrap" type="button" data-del="${t.id}" title="Delete ${esc(t.ref)}">Delete</button></td></tr>`).join('')}
+            <td class="small">${t.driver ? esc(t.driver.name) : '<span class="warntext">Unassigned</span>'}</td><td>${pill(t)}${t.status === 'cancelled' && t.cancel ? `<div class="small faint" title="${esc(t.cancel.reason || '')}">By ${esc(t.cancel.who)}${t.cancel.reason ? `: ${esc(t.cancel.reason.length > 60 ? t.cancel.reason.slice(0, 58) + '…' : t.cancel.reason)}` : ''}</div>` : ''}</td><td class="r num">${money(t.price.total)}<br>${payPill(t)}</td><td>${canReturn(t) ? `<button class="btn sm nowrap" type="button" data-ret="${t.id}" title="Book the ride back for ${esc(t.passengerName)}">↩ Return</button>` : ''}<button class="btn sm nowrap" type="button" data-del="${t.id}" title="Delete ${esc(t.ref)}">Delete</button></td></tr>`).join('')}
           </tbody></table></div>${more > 0 ? `<div class="row" style="justify-content:center;margin-top:12px"><button class="btn" type="button" id="t-more">Show ${Math.min(more, 50)} more</button></div>` : ''}` : `<div class="panel muted">${w === 'completed' ? 'No completed trips.' : w === 'range' ? `No trips ${{ today: 'today', week: 'this week', month: 'this month' }[when]}.` : all && w !== 'all' ? `No ${w} trips. <button type="button" class="linkbtn" data-when="all">See all trips</button>` : 'No trips match.'}</div>`;
         if (w === 'upcoming' && stale) $('#t-list', v).insertAdjacentHTML('afterbegin', `<div class="note warn" id="t-stale" style="margin-bottom:12px"><b>${stale}</b> earlier ride${stale === 1 ? ' is' : 's are'} not completed or cancelled. ${stale === 1 ? 'It is' : 'They are'} under <button class="linkbtn" type="button" data-when="past">Past</button>.</div>`);
         $$('tr[data-id]', v).forEach((r) => { r.onclick = () => tripModal(r.dataset.id, () => { last = ''; refresh(); }); });

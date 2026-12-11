@@ -20,6 +20,8 @@
   const SERVICES = { transfer: 'Transfer', airport: 'Airport transfer', hourly: 'By the hour' };
   const EVENT_TYPES = ['Wedding', 'Prom or homecoming', 'Corporate event', 'Airport group', 'Night out', 'Funeral', 'Tour', 'Other'];
   const DEFAULT_QUOTE = { validDays: 7 }; // no deposits: the customer saves a card instead
+  // Who cancelled a ride, picked by the office when it cancels.
+  const CANCEL_WHO = ['Passenger', 'Office', 'Travel agent', 'Chauffeur', 'Affiliate', 'Other'];
   const STATUS_LABELS = {
     confirmed: 'Confirmed', assigned: 'Driver assigned', accepted: 'Driver accepted',
     en_route: 'On the way', arrived: 'Arrived', on_board: 'Passenger on board',
@@ -1015,6 +1017,24 @@
     // Each company has one master login: the only one who can open payment
     // settings, after entering the payment PIN. It starts as the first admin.
     // Where the office's own emails go: the company email (Rates & brand), else the main admin.
+    // Who cancelled a ride and why. Saved on the trip as t.cancel.
+    function setCancel(t, who, by, reason, need, staff) {
+      const r = str(reason, 300).trim();
+      if (need && !r) fail('Write the reason for cancelling.');
+      t.cancel = { at: now().toISOString(), who: CANCEL_WHO.includes(who) ? who : 'Other', by: str(by, 80), reason: r, ...(staff ? { staff: true } : {}) };
+      return t.cancel;
+    }
+    const cancelNote = (cx) => (cx ? `By ${cx.who}${cx.reason ? `: ${cx.reason}` : ''}` : '');
+    // Email to the office when a customer or travel agent cancels online.
+    function officeCancelMail(t, extra) {
+      const c = findCompany(t.companyId), office = officeEmail(c);
+      if (!office || !cmsg(c).officeNew) return;
+      const v = msgVars(t), cx = t.cancel || {};
+      const lines = [`Booking ${t.ref} was cancelled.`, '', `Cancelled by: ${cx.who || '-'}${cx.by && cx.by !== cx.who && !cx.staff ? ` (${cx.by})` : ''}`, `Reason: ${cx.reason || '-'}`, ...(extra ? [extra] : []), '',
+        `Passenger: ${v.passenger_name}`, `Cellphone: ${v.cellphone || '-'}`, `Pickup Date and Time: ${v.pickup_time}`, `Pickup Address: ${t.pickup}`, `Destination: ${v.destination}`];
+      if (t.cancelFee) lines.push(`Late cancellation fee: $${money(t.cancelFee)}`);
+      db.messages.unshift({ id: id('msg'), companyId: c.id, tripId: t.id, ref: t.ref, at: now().toISOString(), recipient: office, channel: 'email', body: lines.join('\n'), kind: 'office_cancel' });
+    }
     function officeEmail(c) {
       if (c && /@/.test(c.email || '')) return c.email;
       const m = masterOf(c);
@@ -2976,7 +2996,7 @@
           const pv = onFile(t) && payView(t);
           if (pv && pv.failed) add(`cardfail:${t.id}:${pv.failed.at}`, `Card declined on ${t.ref}`, `${t.passengerName || 'Passenger'}: $${money(pv.failed.amount)} didn't go through. We texted them a link to add a card.`, '#dispatch', pv.failed.at);
           else if (pv && pv.needsCard && !['completed', 'cancelled'].includes(t.status) && n >= new Date(pv.chargeAt).getTime()) add(`nocard:${t.id}`, `No card on file for ${t.ref}`, `${t.passengerName || 'Passenger'}, pickup ${at(t)}. Text them the card link or collect another way.`, '#dispatch', pv.chargeAt);
-          if (t.status === 'cancelled' && cx && recent(cx.at, 3) && cx.by !== u.name) add(`cancel:${t.id}`, `${t.ref} was cancelled`, `By ${cx.by || 'the customer'}. Pickup was ${at(t)}.`, '#dispatch', cx.at);
+          if (t.status === 'cancelled' && cx && recent(cx.at, 3) && cx.by !== u.name) add(`cancel:${t.id}`, `${t.ref} was cancelled`, `By ${t.cancel ? t.cancel.who : cx.by || 'the customer'}${t.cancel && t.cancel.reason ? `: ${t.cancel.reason}` : ''}. Pickup was ${at(t)}.`, '#dispatch', cx.at);
         }
         for (const x of db.users) if (x.companyId === c.id && x.role === 'customer' && x.bizRequest && x.bizRequest.status === 'pending' && recent(x.bizRequest.at, 48)) add(`biz:${x.id}:${x.bizRequest.at}`, `Business rides request: ${x.bizRequest.company}`, `${x.name} wants to book business rides. Open Customers > Company accounts to approve.`, '#dispatch', x.bizRequest.at);
         for (const p of db.netPosts || []) {
@@ -3543,24 +3563,28 @@
       if (!t) fail('Trip not found.', 404);
       if (!['confirmed', 'assigned', 'accepted'].includes(t.status)) fail('This trip is already under way. Call the office to change it.');
       const ct = cancelTerms(t);
+      if (!str(a.reason, 300).trim()) fail('Write the reason for cancelling.');
       if (ct.fee > 0 && !a.acceptFee) fail(`Free cancellation ended ${fmtLocal(ct.freeUntil, ctx.company, true)}. Cancelling now has a $${money(ct.fee)} fee.`, 409);
       t.status = 'cancelled';
       if (ct.fee > 0) t.cancelFee = ct.fee;
-      log(t, 'cancelled', ctx.user.name, ct.fee > 0 ? `Late cancellation, fee $${money(ct.fee)}` : '');
+      const cx = setCancel(t, t.agent && t.agent.id === ctx.user.id ? 'Travel agent' : 'Passenger', ctx.user.name, a.reason, true);
+      log(t, 'cancelled', ctx.user.name, [cancelNote(cx), ct.fee > 0 ? `Late cancellation, fee $${money(ct.fee)}` : ''].filter(Boolean).join('. '));
       notify(t, 'cancelled');
+      officeCancelMail(t);
       payStep(t);
       return tripView(t);
     });
     // Cancel this ride and the rest of its repeating series. Late rides (inside
     // the free cancellation time) carry the usual fee once accepted.
-    function cancelSeries(t, by, fees, quietName) {
+    function cancelSeries(t, by, fees, quietName, who, reason, staff) {
       const rest = seriesRest(t);
       if (!rest.length) fail('There are no upcoming rides left in this series.');
       for (const x of rest) {
         const ct = cancelTerms(x);
         if (fees && ct.fee > 0) x.cancelFee = ct.fee;
         x.status = 'cancelled'; x.offer = null; x.needsDriver = null;
-        log(x, 'cancelled', by, `Repeating ride cancelled from ${t.ref} on${x.cancelFee ? `. Late cancellation, fee $${money(x.cancelFee)}` : ''}`);
+        const cx = who ? setCancel(x, who, by, reason, false, staff) : null;
+        log(x, 'cancelled', by, `Repeating ride cancelled from ${t.ref} on${cx ? `. ${cancelNote(cx)}` : ''}${x.cancelFee ? `. Late cancellation, fee $${money(x.cancelFee)}` : ''}`);
         payStep(x);
       }
       const c = findCompany(t.companyId), to = t.passengerPhone || t.passengerEmail, n = rest.filter((x) => !x.returnOf).length;
@@ -3572,13 +3596,18 @@
       const t = db.trips.find((x) => x.id === a.id && x.customerId === ctx.user.id);
       if (!t || !t.series) fail('Trip not found.', 404);
       const fee = seriesRest(t).reduce((n, x) => n + cancelTerms(x).fee, 0);
+      if (!str(a.reason, 300).trim()) fail('Write the reason for cancelling.');
       if (fee > 0 && !a.acceptFee) fail(`Some of these rides are inside the free cancellation time. Cancelling them has $${money(fee)} in fees.`, 409);
-      return cancelSeries(t, ctx.user.name, true).map(tripView).length;
+      const rest = cancelSeries(t, ctx.user.name, true, false, t.agent && t.agent.id === ctx.user.id ? 'Travel agent' : 'Passenger', a.reason);
+      officeCancelMail(rest[0] || t, `Repeating ride: ${rest.length} ride${rest.length === 1 ? '' : 's'} cancelled from ${t.ref} on.`);
+      return rest.length;
     });
     def('dispatch.cancelSeries', STAFF, true, (ctx, a) => {
       const t = ownTrip(ctx, a.id);
       if (!t.series) fail('This ride does not repeat.');
-      return cancelSeries(t, ctx.user.name, !!a.keepFee).length;
+      if (!CANCEL_WHO.includes(a.cancelBy)) fail('Choose who is cancelling.');
+      if (!str(a.reason, 300).trim()) fail('Write the reason for cancelling.');
+      return cancelSeries(t, ctx.user.name, !!a.keepFee, false, a.cancelBy, a.reason, true).length;
     });
     // Demo payment. In production this becomes a Stripe Checkout session on
     // the company's connected account; the webhook then marks the trip paid.
@@ -4265,8 +4294,13 @@
       if (s !== 'confirmed' && s !== 'cancelled' && !t.driverId) fail('Assign a driver first.');
       if (s === 'confirmed') { t.driverId = null; t.vehicleId = null; }
       if (s !== 'assigned') t.offer = null;
+      let cx = null;
+      if (s === 'cancelled' && t.status !== 'cancelled') {
+        if (!CANCEL_WHO.includes(a.cancelBy)) fail('Choose who is cancelling.');
+        cx = setCancel(t, a.cancelBy, ctx.user.name, a.reason, true, true);
+      }
       if (s === 'cancelled' && a.keepFee && t.status !== 'cancelled') { const ct = cancelTerms(t); if (ct.fee > 0) t.cancelFee = ct.fee; }
-      t.status = s; log(t, s, ctx.user.name, s === 'cancelled' && t.cancelFee ? `Late cancellation, fee $${money(t.cancelFee)} kept` : '');
+      t.status = s; log(t, s, ctx.user.name, [cancelNote(cx), s === 'cancelled' && t.cancelFee ? `Late cancellation, fee $${money(t.cancelFee)} kept` : ''].filter(Boolean).join('. '));
       if (s === 'en_route') startTracking(t);
       if (['en_route', 'arrived', 'completed', 'cancelled'].includes(s)) notify(t, s);
       payStep(t);
@@ -9430,6 +9464,7 @@
         if (ct.fee > 0 && !a.acceptFee) return { needsFeeOk: true, fee: ct.fee, message: `Free cancellation ended ${sayTime(ct.freeUntil, c)}. Cancelling now costs $${money(ct.fee)}. Ask if they still want to cancel.` };
         t.status = 'cancelled';
         if (ct.fee > 0) t.cancelFee = ct.fee;
+        setCancel(t, 'Passenger', 'Phone agent', str(a.reason, 300) || 'Cancelled on a phone call');
         log(t, 'cancelled', 'Phone agent', ct.fee > 0 ? `Cancelled on a call, late fee $${money(ct.fee)}` : 'Cancelled on a call');
         notify(t, 'cancelled');
         payStep(t);
@@ -9790,5 +9825,5 @@
   }
 
   const TEXT_PRICE = DEFAULT_TEXTS.perText.toFixed(2);
-  return { TEXT_PRICE, SETUP_HELP_PRICE, createCore, bagFits, exactAddress, typesBySize, MSG_TEMPLATES, INCIDENT_KINDS, setProviders, routeVia, TEMPS, MUSIC, MAX_STOPS, STOP_WAITS, DEFAULT_POLICY, quote, estimateRoute, suggestPlaces, isAirport, flightStatus, normFlight, ApiError, VEHICLE_TYPES, SERVICES, EVENT_TYPES, STATUS_LABELS, DRIVER_FLOW, PLANS, PLATFORM_EMAIL, DEFAULT_AUTOFARM, DEFAULT_DISPATCH, DEFAULT_RATES, DEFAULT_PRICING, VEHICLE_STATUS, MAINT_KINDS, PAY_TYPES, DAYS, AIRLINES };
+  return { TEXT_PRICE, SETUP_HELP_PRICE, createCore, bagFits, exactAddress, typesBySize, MSG_TEMPLATES, INCIDENT_KINDS, setProviders, routeVia, TEMPS, MUSIC, MAX_STOPS, STOP_WAITS, DEFAULT_POLICY, quote, estimateRoute, suggestPlaces, isAirport, flightStatus, normFlight, ApiError, CANCEL_WHO, VEHICLE_TYPES, SERVICES, EVENT_TYPES, STATUS_LABELS, DRIVER_FLOW, PLANS, PLATFORM_EMAIL, DEFAULT_AUTOFARM, DEFAULT_DISPATCH, DEFAULT_RATES, DEFAULT_PRICING, VEHICLE_STATUS, MAINT_KINDS, PAY_TYPES, DAYS, AIRLINES };
 });
