@@ -3375,7 +3375,12 @@
       }
       let accountEmail = false;
       if (!u.passHash) {
-        mailUser(u, c.id, 'login', `Thanks for booking with ${c.name}, ${name.split(' ')[0]}. Your ride ${res.ref} is booked. Set up your ${c.name} account to see your rides, change bookings and book faster next time: choose a password with this link (it works for ${WELCOME_DAYS} days): ${loginLink(u, 'welcome')}`);
+        // Account made for a new online customer: the email says how to sign in (Dawit 2026-12-13).
+        const site = c.domain ? `https://${c.domain}` : `${(opts.publicUrl || 'https://limorelay.com/').replace(/#.*$/, '').replace(/\/?$/, '/')}book/${c.slug}`;
+        mailUser(u, c.id, 'login', [`Hi ${name.split(' ')[0]},`, '', `Thanks for booking with ${c.name}. Your ride ${res.ref} is booked.`, '', `We made a ${c.name} account for you. With it you can see your rides, change a booking and book faster next time.`, '',
+          'Your login details:', `Sign-in email: ${u.email}`, 'Password: you choose it yourself. We never send a password by email.', '',
+          'How to log in:', `1. Open this link and choose a password (the link works for ${WELCOME_DAYS} days): ${loginLink(u, 'welcome')}`, `2. After that, go to ${site} at any time and press "Sign in".`, '3. Enter your sign-in email and the password you chose.', '',
+          `Forgot the password later? Press "Forgot password" on the sign-in page.${c.phone ? ` Questions? Call ${c.phone}.` : ''}`].join('\n'));
         accountEmail = true;
       }
       return { ...res, guest: true, email, accountEmail, hasAccount: !!u.passHash };
