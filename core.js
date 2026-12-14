@@ -736,14 +736,25 @@
     if (tolls) lines.push({ label: 'Tolls and parking', amount: round2(tolls), kind: 'extra' });
     const adj = b.adjustment && num(b.adjustment.amount, 0) ? round2(b.adjustment.amount) : 0;
     if (adj) lines.push({ label: b.adjustment.reason ? `Adjustment: ${b.adjustment.reason}` : 'Adjustment by dispatch', amount: adj, kind: 'adjustment' });
-    let total = round2(Math.max(0, subtotal + gratuity + tax + extras + adj));
+    let total = round2(Math.max(0, subtotal + gratuity + tax + extras + adj)), custom = null;
     if (b.priceOverride != null && b.priceOverride !== '') {
       total = round2(num(b.priceOverride, total));
-      lines.push({ label: b.quoteNumber ? `Price from quote ${b.quoteNumber}` : 'Custom price set by the office', amount: null, kind: 'override' });
+      // A custom price replaces the whole breakdown, so the lines add up to the
+      // total: no rate lines, no extra charges (Dawit 2026-12-13). The office can
+      // say how much of the price is gratuity.
+      const gp = Math.min(100, Math.max(0, num(b.customGratPct, 0)));
+      const cg = gp ? round2(total - total / (1 + gp / 100)) : 0, cf = round2(total - cg);
+      const keep = lines.filter((l) => l.kind === 'credit');
+      lines.length = 0;
+      lines.push({ label: b.quoteNumber ? `Price from quote ${b.quoteNumber}` : 'Custom price set by the office', amount: cf, kind: 'override' });
+      if (cg) lines.push({ label: `Gratuity ${gp}%`, amount: cg, kind: 'gratuity' });
+      lines.push(...keep);
+      custom = { fare: cf, gratuity: cg };
     }
     // Credit saved from business rides, spent on a personal ride.
     let credit = 0;
     if (ctx.creditMax > 0 && total > 0) { credit = round2(Math.min(total, ctx.creditMax)); total = round2(total - credit); lines.push({ label: 'Your business ride credit', amount: -credit, kind: 'credit' }); }
+    if (custom) return { service, vehicleType: type, miles, minutes: route.minutes, lines, locked: lock ? lock.ref : null, fare: custom.fare, surcharges: 0, addons: 0, discounts: 0, subtotal: custom.fare, gratuity: custom.gratuity, tax: 0, extras: 0, adjustment: 0, credit, total, promoError: ctx.promoError || null };
     return { service, vehicleType: type, miles, minutes: route.minutes, lines, locked: lock ? lock.ref : null, fare, surcharges: round2(surcharges), addons: round2(addons), discounts: round2(discounts), subtotal, gratuity, tax, extras, adjustment: adj, credit, total, promoError: ctx.promoError || null };
   }
 
@@ -4180,7 +4191,7 @@
     def('dispatch.updateTrip', STAFF, true, (ctx, a) => {
       const t = ownTrip(ctx, a.id);
       const p = a.patch || {};
-      const priceOnly = ['notes', 'priceOverride', 'adjustment'];
+      const priceOnly = ['notes', 'priceOverride', 'customGratPct', 'adjustment'];
       if (t.farmout && !t.farmout.outside && Object.keys(p).some((k) => !priceOnly.includes(k))) fail(`This trip is with ${t.farmout.toName}. Take it back from them before changing the details.`);
       const affKey = () => JSON.stringify([t.pickupAt, t.pickup, t.dropoff, t.stopList, t.stopWaits, t.vehicleType, t.passengers, t.bags, t.flight, t.passengerName, t.passengerPhone, t.notes, t.hours, t.service, t.childSeats, t.boosterSeats, t.meetGreet, t.signName]);
       const affBefore = t.farmout && t.farmout.outside && !t.farmout.done ? affKey() : null;
@@ -4189,14 +4200,14 @@
       const before = t.pickupAt, spBefore = JSON.stringify(specialOf(t));
       // A paid ride keeps its price unless the office changes a charge or the route,
       // vehicle or hours. A new time, name or note never changes the price.
-      const billKey = () => JSON.stringify([t.priceOverride, t.adjustment, t.waitMin, t.tolls, t.milesOverride, !!t.waiveExtras, t.accountId || null, t.pickup, t.dropoff, t.stopList, t.stopWaits, t.vehicleType, t.service, t.hours, t.childSeats, t.boosterSeats, !!t.meetGreet]);
+      const billKey = () => JSON.stringify([t.priceOverride, t.customGratPct, t.adjustment, t.waitMin, t.tolls, t.milesOverride, !!t.waiveExtras, t.accountId || null, t.pickup, t.dropoff, t.stopList, t.stopWaits, t.vehicleType, t.service, t.hours, t.childSeats, t.boosterSeats, !!t.meetGreet]);
       const billBefore = billKey();
       if ('passengerEmail' in p) {
         p.passengerEmail = str(p.passengerEmail, 120).trim().toLowerCase();
         if (p.passengerEmail && !emailOk(p.passengerEmail)) fail('Enter a valid passenger email, or leave it blank.');
       }
       if (t.invoiceId && 'waiveExtras' in p && !!p.waiveExtras !== !!t.waiveExtras) fail('This trip is on an invoice. Void the invoice first to change the price or account. Other details can change.');
-      if (t.invoiceId && ['priceOverride', 'adjustment', 'waitMin', 'tolls', 'milesOverride', 'accountId'].some((k) => k in p)) fail('This trip is on an invoice. Void the invoice first to change the price or account. Other details can change.');
+      if (t.invoiceId && ['priceOverride', 'customGratPct', 'adjustment', 'waitMin', 'tolls', 'milesOverride', 'accountId'].some((k) => k in p)) fail('This trip is on an invoice. Void the invoice first to change the price or account. Other details can change.');
       const beforeAcct = t.accountId || null;
       // Force save: the office changes a ride at the last minute and skips the
       // address, flight, seat and suitcase checks. The driver is texted below.
@@ -4213,6 +4224,7 @@
       }
       if ('milesOverride' in p) t.milesOverride = p.milesOverride === '' || p.milesOverride == null ? null : Math.max(0, num(p.milesOverride, 0));
       if ('priceOverride' in p) t.priceOverride = p.priceOverride === '' || p.priceOverride == null ? null : Math.max(0, round2(num(p.priceOverride, 0)));
+      if ('customGratPct' in p) t.customGratPct = p.customGratPct === '' || p.customGratPct == null ? null : Math.min(100, Math.max(0, num(p.customGratPct, 0)));
       if ('waitMin' in p) t.waitMin = Math.max(0, Math.round(num(p.waitMin, 0)));
       if ('tolls' in p) t.tolls = Math.max(0, round2(num(p.tolls, 0)));
       if ('waiveExtras' in p) {
