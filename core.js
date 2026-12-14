@@ -94,7 +94,7 @@
   };
   const MSG_WORDS = ['company', 'ref', 'passenger', 'pickup_time', 'pickup', 'dropoff', 'vehicle_type', 'passengers', 'ride', 'driver', 'driver_first', 'driver_and', 'vehicle', 'plate', 'vehicle_line', 'car_line', 'total', 'phone', 'flight', 'track_link', 'review_link', 'review_links', 'call_line', 'wrong_line', 'dropoff_line', 'flight_line', 'flight_short_line', 'flight_track_line', 'chauffeur_line', 'track_line', 'landing_line', 'landing_short_line', 'waited', 'fee', 'fee_line', 'amount', 'last4', 'extras', 'card_link', 'hi_name', 'dropoff_to', 'signer', 'contact', 'passenger_name', 'cellphone', 'destination', 'flight_info_line', 'vehicle_choice', 'passenger_count', 'bag_count', 'landing_block', 'chauffeur_block', 'track_block', 'flight_remind_line', 'chauffeur_info_line'];
   const INCIDENT_KINDS = { accident: 'Accident', damage: 'Vehicle damage', injury: 'Injury', complaint: 'Complaint', lost_item: 'Lost item', other: 'Other' };
-  const DEFAULT_CLIENT_MSGS = { confirmText: true, confirmEmail: true, officeNew: true, remind24: true, approach: true, review: true, reviewPrivate: true, reviewDelayMin: 0, reviewUrl: '', reviewTripadvisor: '', reviewYelp: '' };
+  const DEFAULT_CLIENT_MSGS = { confirmText: true, confirmEmail: true, officeNew: true, remind24: true, approach: true, review: true, reviewPrivate: true, invoiceRemind48: true, reviewDelayMin: 0, reviewUrl: '', reviewTripadvisor: '', reviewYelp: '' };
   // Corporate accounts: payment terms in days (0 = due on receipt).
   const ACCOUNT_TERMS = [0, 15, 30, 45];
   // Smart dispatch: auto-assign, accept timer, reminders, late-start alert.
@@ -4655,7 +4655,7 @@
     def('dispatch.saveClientMsgs', ['admin'], true, (ctx, a) => {
       const r = a.settings || {}, cur = cmsg(ctx.company);
       const b = (k) => (k in r ? !!r[k] : cur[k]);
-      ctx.company.clientMsgs = { confirmText: b('confirmText'), confirmEmail: b('confirmEmail'), officeNew: b('officeNew'), remind24: b('remind24'), approach: b('approach'), review: b('review'), reviewPrivate: b('reviewPrivate'), reviewDelayMin: Math.min(1440, Math.max(0, Math.round(num(r.reviewDelayMin, cur.reviewDelayMin)))) };
+      ctx.company.clientMsgs = { confirmText: b('confirmText'), confirmEmail: b('confirmEmail'), officeNew: b('officeNew'), remind24: b('remind24'), approach: b('approach'), review: b('review'), reviewPrivate: b('reviewPrivate'), invoiceRemind48: b('invoiceRemind48'), reviewDelayMin: Math.min(1440, Math.max(0, Math.round(num(r.reviewDelayMin, cur.reviewDelayMin)))) };
       // Optional outside review page (Google, Yelp). Empty: our own review page.
       for (const [k, label] of [['reviewUrl', 'Google review link'], ['reviewTripadvisor', 'Tripadvisor review link'], ['reviewYelp', 'Yelp review link']]) {
         const ru = k in r ? str(r[k], 300) : cur[k] || '';
@@ -6851,6 +6851,28 @@
     // Month-end invoices (Dawit 2026-11-24): an account with "autoInvoice" on gets
     // one invoice for last month's completed trips, emailed on the 2nd at 8 AM, so a late ride on the last day is not cut off.
     const prevMonth = (date) => { const [y, m] = date.split('-').map(Number); const d = new Date(Date.UTC(y, m - 1, 0)); return { key: d.toISOString().slice(0, 7), last: d.toISOString().slice(0, 10) }; };
+    // An invoice made for upcoming rides ("Make one invoice") that is still not
+    // paid goes out once more 48 hours before the first pickup on it (Dawit
+    // 2026-12-13). Not when the invoice itself was made inside those 48 hours.
+    function invoiceRemindTick() {
+      let changed = false;
+      const nowMs = now().getTime();
+      for (const inv of db.clientInvoices || []) {
+        if (inv.status !== 'open' || !inv.group || inv.remind48) continue;
+        const c = findCompany(inv.companyId);
+        if (!c || c.status !== 'active' || cmsg(c).invoiceRemind48 === false) continue;
+        const picks = db.trips.filter((t) => t.invoiceId === inv.id && t.status !== 'cancelled').map((t) => new Date(t.pickupAt).getTime()).filter((ms) => ms > nowMs).sort((x, y) => x - y);
+        if (!picks.length || nowMs < picks[0] - 48 * 3600e3) continue;
+        if (new Date(inv.issuedAt).getTime() >= picks[0] - 48 * 3600e3) { inv.remind48 = 'skipped'; changed = true; continue; }
+        const acc = db.accounts.find((x) => x.id === inv.accountId);
+        const first = db.trips.find((t) => t.invoiceId === inv.id && new Date(t.pickupAt).getTime() === picks[0]);
+        const sent = sendInvoice(c, acc, inv, null, `Your ride is on ${fmtLocal(first.pickupAt, c, true)}.`);
+        inv.remind48 = sent ? now().toISOString() : 'skipped';
+        if (sent) for (const t of db.trips) if (t.invoiceId === inv.id && t.status !== 'cancelled') log(t, 'invoice', 'System', `Invoice ${inv.number} sent again to ${inv.sentTo}: 48 hours before pickup, not paid yet`);
+        changed = true;
+      }
+      return changed;
+    }
     function autoInvoiceTick() {
       let changed = false;
       for (const c of db.companies) {
@@ -6870,7 +6892,7 @@
     }
     // The pay-online link for an invoice (#inv.<token>): no login needed.
     const invPayUrl = (c, inv) => { if (!inv.payToken) inv.payToken = randomId(12); return `${linkBase(c)}#inv.${inv.payToken}`; };
-    function sendInvoice(c, acc, inv, toEmail) {
+    function sendInvoice(c, acc, inv, toEmail, reminder) {
       const to = toEmail || (inv.billTo && inv.billTo.email) || (acc && (acc.billingEmail || (db.users.find((u) => u.accountId === acc.id) || {}).email));
       if (!to) return false;
       const who = (inv.billTo && inv.billTo.name) || (acc && acc.name) || '';
@@ -6878,7 +6900,7 @@
       const rides = inv.lines.map((l) => `${l.ref}: ${fmtLocal(l.date, c, true)}, ${l.passenger ? `${l.passenger}, ` : ''}${l.route}${l.po ? `, PO ${l.po}` : ''}: $${money(l.amount)}`);
       const pay = acc && acc.directDeposit ? (inv.status === 'open' ? ['', 'Payment: direct deposit.'] : []) : inv.status === 'open' && cardsOn(c) ? ['', inv.group ? PAY_WARNING : 'Pay this invoice online.', `Payment link: ${invPayUrl(c, inv)}`] : [];
       db.messages.unshift({ id: id('msg'), companyId: c.id, tripId: null, ref: inv.number, at: now().toISOString(), recipient: to, channel: 'email', kind: 'invoice',
-        body: [`${c.name}:`, `Bill to: ${who}`, `Rides: ${inv.lines.length}`, `Total: $${money(inv.total)}`, inv.status === 'paid' ? 'Status: Paid' : `Due: ${due}`, '', ...rides, ...pay, '', `${c.phone ? `Questions? Call ${c.phone}.` : ''}`, `Sincerely, ${c.name} Team`].join('\n').replace(/\n{3,}/g, '\n\n') });
+        body: [`${c.name}:`, ...(reminder ? [`Reminder: this invoice is not paid yet. ${reminder}`, ''] : []), `Bill to: ${who}`, `Rides: ${inv.lines.length}`, `Total: $${money(inv.total)}`, inv.status === 'paid' ? 'Status: Paid' : `Due: ${due}`, '', ...rides, ...pay, '', `${c.phone ? `Questions? Call ${c.phone}.` : ''}`, `Sincerely, ${c.name} Team`].join('\n').replace(/\n{3,}/g, '\n\n') });
       inv.sentTo = to; inv.sentAt = now().toISOString();
       return true;
     }
@@ -9825,6 +9847,7 @@
         for (const c of db.companies) if (c.status === 'active' && sweepDispatch(c, true)) changed = true;
         if (billingTick()) changed = true;
         if (autoInvoiceTick()) changed = true;
+        if (invoiceRemindTick()) changed = true;
         if (purgeDeleted()) changed = true;
         if (marketingTick()) changed = true;
         if (crmDigestTick()) changed = true;
