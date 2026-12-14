@@ -2645,7 +2645,7 @@
     };
     const PERM_OF = {};
     for (const [perm, names] of Object.entries({
-      bookings: ['dispatch.createTrip', 'dispatch.deleteTrips', 'dispatch.closePast', 'dispatch.updateTrip', 'dispatch.resendConfirmation', 'dispatch.sendReceipt', 'dispatch.setStatus', 'dispatch.cancelSeries', 'dispatch.noShow', 'dispatch.noShowNo', 'dispatch.importTrips', 'dispatch.applyFlight', 'dispatch.sendCardLink', 'dispatch.inboxSend', 'dispatch.saveQuote', 'dispatch.sendQuote', 'dispatch.quoteAction'],
+      bookings: ['dispatch.createTrip', 'dispatch.deleteTrips', 'dispatch.closePast', 'dispatch.updateTrip', 'dispatch.resendConfirmation', 'dispatch.sendReceipt', 'dispatch.setStatus', 'dispatch.cancelSeries', 'dispatch.noShow', 'dispatch.noShowNo', 'dispatch.importTrips', 'dispatch.applyFlight', 'dispatch.sendCardLink', 'dispatch.inboxSend', 'dispatch.inboxDelete', 'dispatch.saveQuote', 'dispatch.sendQuote', 'dispatch.quoteAction'],
       assign: ['dispatch.assign', 'dispatch.autoAssign', 'network.offer', 'network.respond', 'network.cancelOffer', 'network.handBack'],
       payments: ['dispatch.chargeCard', 'dispatch.markPaid', 'network.settle'],
       customers: ['dispatch.saveCustomer', 'dispatch.deleteCustomer', 'dispatch.sendCustomerLogin', 'dispatch.saveAccount', 'dispatch.accountBooker', 'dispatch.bizRequests', 'dispatch.reviewBiz', 'dispatch.createInvoice', 'dispatch.invoiceAction', 'dispatch.invoices', 'dispatch.invoice'],
@@ -5483,6 +5483,18 @@
       if (db.inbox.length > 3000) db.inbox.length = 3000;
       meterTexts();
       return threadView(c, key, tripId);
+    });
+    // Delete one conversation (key) or every conversation (all) from the Inbox.
+    // Only the Inbox copies go; trip records and sent-text history stay.
+    def('dispatch.inboxDelete', STAFF, true, (ctx, a) => {
+      const c = ctx.company;
+      const key = a.all ? null : phoneKey(a.key) || str(a.key, 60);
+      if (!a.all && !key) fail('Conversation not found.', 404);
+      const before = inboxOf().length;
+      db.inbox = inboxOf().filter((x) => !(x.companyId === c.id && (a.all || x.key === key)));
+      const removed = before - db.inbox.length;
+      if (removed) ctx.dirty = true;
+      return { ok: true, removed };
     });
     // A text that came in (from the server's Twilio webhook, or the sample data).
     function takeInbound({ from, body, sid, media, at }) {

@@ -4199,7 +4199,7 @@
     // Texts passengers and drivers send back, and the office's answers.
     async function drawInbox(v) {
       let last = '', lastTh = '', openSig = '';
-      v.innerHTML = `<div class="pagehead"><div class="stack" style="gap:4px"><h1>Inbox</h1><p class="muted" id="ib-sub">Replies to your texts land here. Answer them and the passenger gets a text from ${esc(session.company.name)}.</p></div></div>
+      v.innerHTML = `<div class="pagehead"><div class="stack" style="gap:4px"><h1>Inbox</h1><p class="muted" id="ib-sub">Replies to your texts land here. Answer them and the passenger gets a text from ${esc(session.company.name)}.</p></div>${P.bookings ? '<button class="btn sm danger" type="button" id="ib-delall" hidden>Delete all</button>' : ''}</div>
         <div class="inbox${inboxOpen ? ' open' : ''}" id="ib"><div class="panel ib-list" id="ib-list"><p class="faint">Loading…</p></div><div class="panel ib-thread" id="ib-thread"><p class="faint ib-pick">Pick a conversation to read it and reply.</p></div></div>`;
       const ib = $('#ib', v);
       const who = (c) => esc(c.name || c.phone || 'Unknown number');
@@ -4217,6 +4217,7 @@
             : '<p class="faint">No texts yet. When a passenger or driver answers one of your texts, it shows up here.</p>';
           $$('[data-key]', $('#ib-list', v)).forEach((b) => { b.onclick = () => { inboxOpen = { key: b.dataset.key }; lastTh = ''; openThread(); }; });
           inboxBadge(d.unread);
+          const da = $('#ib-delall', v); if (da) da.hidden = !d.conversations.length;
         }
         if (inboxOpen) await openThread(silent);
       }
@@ -4233,11 +4234,16 @@
           openSig = head;
           box.innerHTML = `<div class="ib-head"><button class="btn sm ib-back" type="button" id="ib-back" aria-label="All conversations">‹</button>
               <div class="grow"><b>${who(th)}</b>${th.who ? ` <span class="pill">${esc(th.who)}</span>` : ''}
-              <div class="small muted">${th.phone ? `<a href="tel:${esc(th.phone)}">${esc(th.phone)}</a>` : ''}${th.trip ? ` · <button type="button" class="linkbtn" id="ib-trip">${esc(th.trip.ref)}, ${esc(fmtDT(th.trip.pickupAt))}</button>` : ''}</div></div>${th.phone ? '<button class="btn sm primary" type="button" id="ib-call">Call</button>' : ''}</div>
+              <div class="small muted">${th.phone ? `<a href="tel:${esc(th.phone)}">${esc(th.phone)}</a>` : ''}${th.trip ? ` · <button type="button" class="linkbtn" id="ib-trip">${esc(th.trip.ref)}, ${esc(fmtDT(th.trip.pickupAt))}</button>` : ''}</div></div>${th.phone ? '<button class="btn sm primary" type="button" id="ib-call">Call</button>' : ''}${P.bookings ? '<button class="btn sm danger" type="button" id="ib-del">Delete</button>' : ''}</div>
             <div class="ib-msgs" id="ib-msgs"></div>
             <form class="ib-form" id="ib-form" novalidate><textarea class="input" id="ib-text" rows="2" maxlength="560" placeholder="Type a reply…" aria-label="Reply" ${blocked ? 'disabled' : ''}></textarea><button class="btn primary" type="submit" ${blocked ? 'disabled' : ''}>Send</button></form>
             <p class="small faint" id="ib-note"></p>`;
           $('#ib-back', box).onclick = () => { inboxOpen = null; ib.classList.remove('open'); openSig = ''; lastTh = ''; box.innerHTML = '<p class="faint ib-pick">Pick a conversation to read it and reply.</p>'; last = ''; refresh(); };
+          const ibd = $('#ib-del', box); if (ibd) ibd.onclick = () => busy(ibd, async () => {
+            if (!confirm(`Delete this conversation with ${th.name || th.phone || 'this number'}?`)) return;
+            if (!confirm('Are you sure? This can\'t be undone.')) return;
+            try { await api('dispatch.inboxDelete', { key: th.key }); toast('Conversation deleted.'); $('#ib-back', box).click(); } catch (err) { toast(err.message, true); }
+          });
           const ibc = $('#ib-call', box); if (ibc) ibc.onclick = () => officeCall(ibc, { phone: th.phone, name: th.name || '' }, th.name ? th.name.split(' ')[0] : th.phone);
           const tb = $('#ib-trip', box); if (tb) tb.onclick = () => tripModal(th.trip.id, () => { lastTh = ''; refresh(); });
           const f = $('#ib-form', box), ta = $('#ib-text', box);
@@ -4259,6 +4265,12 @@
         msgs.scrollTop = msgs.scrollHeight;
         inboxBadge();
       }
+      const delAll = $('#ib-delall', v);
+      if (delAll) delAll.onclick = () => busy(delAll, async () => {
+        if (!confirm('Delete all messages from customers and drivers in your Inbox?')) return;
+        if (!confirm('Are you sure? This can\'t be undone.')) return;
+        try { const r = await api('dispatch.inboxDelete', { all: true }); toast(`${r.removed} message${r.removed === 1 ? '' : 's'} deleted.`); inboxOpen = null; ib.classList.remove('open'); openSig = ''; lastTh = ''; $('#ib-thread', v).innerHTML = '<p class="faint ib-pick">Pick a conversation to read it and reply.</p>'; last = ''; await refresh(); } catch (err) { toast(err.message, true); }
+      });
       current = { poll: true, refresh };
       refresh();
     }
