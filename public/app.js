@@ -1226,7 +1226,12 @@
   };
   const badLink = (title, e) => { const v = shell({}); v.innerHTML = `<div class="panel stack"><h2>${esc(title)}</h2><p class="muted">${esc(e.message)}</p></div>`; current = null; };
   // "Label: value" lines -> a tidy list.
-  const sheetKv = (text) => `<dl class="kv afsheet">${String(text || '').split('\n').filter((l) => l.trim()).map((l) => { const i = l.indexOf(': '); return i > 0 ? `<dt>${esc(l.slice(0, i))}</dt><dd>${esc(l.slice(i + 2))}</dd>` : `<dt></dt><dd>${esc(l)}</dd>`; }).join('')}</dl>`;
+  const sheetKv = (text) => `<dl class="kv afsheet">${String(text || '').split('\n').filter((l) => l.trim()).map((l) => { const i = l.indexOf(': '); if (i <= 0) return `<dt></dt><dd>${esc(l)}</dd>`;
+    const k = l.slice(0, i), val = l.slice(i + 2);
+    // Addresses open in the maps app with one tap (Dawit 2026-12-13).
+    if (/^(Pickup Address|Destination|Stop \d+)$/.test(k)) { const m = val.match(/^(.*?)( \(wait \d+ min\))?$/); return `<dt>${esc(k)}</dt><dd><a class="addr" href="${esc(mapsShow(m[1]))}" target="_blank" rel="noopener" title="Open in Maps">${esc(m[1])}<span class="addr-go">Map</span></a>${esc(m[2] || '')}</dd>`; }
+    return `<dt>${esc(k)}</dt><dd>${esc(val)}</dd>`; }).join('')}</dl>`;
+  const mapA = (x) => `<a class="addr" href="${esc(mapsShow(x))}" target="_blank" rel="noopener" title="Open in Maps">${esc(x)}<span class="addr-go">Map</span></a>`;
   const AFF_NEXT = { en_route: 'On the way', arrived: 'Arrived at pickup', on_board: 'Passenger in car', completed: 'Trip done' };
 
   async function viewAff(token) {
@@ -1386,7 +1391,7 @@
       const v = pubShell(d.company, `Trip ${d.ref}`, 'affin.' + token);
       v.innerHTML = `<div class="stack">
         <div class="spread"><div><h1 style="font-size:24px">${esc(d.state)}</h1><p class="muted small">${esc(d.company.name)} · our ref ${esc(d.ref)}${d.theirRef ? ` · your ref ${esc(d.theirRef)}` : ''}</p></div><span class="pill s-${d.pending ? 'assigned' : esc(d.status)}">${esc(d.state)}</span></div>
-        <div class="panel"><dl class="kv"><dt>Passenger</dt><dd>${esc(d.passengerName || '')}</dd><dt>Pickup</dt><dd>${esc(fmtDT(d.pickupAt))}<br>${esc(d.pickup)}</dd>${d.dropoff ? `<dt>Drop-off</dt><dd>${esc(d.dropoff)}</dd>` : ''}<dt>Price</dt><dd>${money(d.total)}</dd></dl></div>
+        <div class="panel"><dl class="kv"><dt>Passenger</dt><dd>${esc(d.passengerName || '')}</dd><dt>Pickup</dt><dd>${esc(fmtDT(d.pickupAt))}<br>${mapA(d.pickup)}</dd>${d.dropoff ? `<dt>Drop-off</dt><dd>${mapA(d.dropoff)}</dd>` : ''}<dt>Price</dt><dd>${money(d.total)}</dd></dl></div>
         ${d.driver || d.vehicle ? `<div class="panel"><dl class="kv">${d.driver ? `<dt>Chauffeur</dt><dd>${esc(d.driver.name)}${d.driver.phone ? ` · <a href="tel:${esc(d.driver.phone.replace(/[^\d+]/g, ''))}">${esc(d.driver.phone)}</a>` : ''}</dd>` : ''}${d.vehicle ? `<dt>Vehicle</dt><dd>${esc([d.vehicle.color, d.vehicle.name].filter(Boolean).join(' '))}${d.vehicle.plate ? ` · <span class="mono">${esc(d.vehicle.plate)}</span>` : ''}</dd>` : ''}</dl></div>` : ''}
         ${d.track ? `<a class="btn primary" href="${esc(d.track)}">Live map</a>` : ''}
         ${d.company.phone ? `<a class="btn" href="tel:${esc(d.company.phone.replace(/[^\d+]/g, ''))}">Call ${esc(d.company.name)}</a>` : ''}
