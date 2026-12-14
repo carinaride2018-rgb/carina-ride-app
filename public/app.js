@@ -6968,6 +6968,7 @@
               ${sw('review', 'Review request by text and email after the trip')}
               ${sw('reviewPrivate', 'Review page: also ask for a private star rating (off = only your review site buttons)')}
               ${sw('invoiceRemind48', 'Unpaid invoice for upcoming rides: email it again 48 hours before the pickup')}
+              ${sw('officePaid', 'Email the office when a customer pays an invoice by card')}
               ${sw('officeNew', 'Email the office about each new online booking')}
             </div>
             <label class="field" style="max-width:420px"><span>Send the review request this many minutes after the trip ends (0 = right away)</span><input class="input" type="number" name="reviewDelayMin" min="0" max="1440" value="${cm.reviewDelayMin}" ${ro}></label>

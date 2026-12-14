@@ -94,7 +94,7 @@
   };
   const MSG_WORDS = ['company', 'ref', 'passenger', 'pickup_time', 'pickup', 'dropoff', 'vehicle_type', 'passengers', 'ride', 'driver', 'driver_first', 'driver_and', 'vehicle', 'plate', 'vehicle_line', 'car_line', 'total', 'phone', 'flight', 'track_link', 'review_link', 'review_links', 'call_line', 'wrong_line', 'dropoff_line', 'flight_line', 'flight_short_line', 'flight_track_line', 'chauffeur_line', 'track_line', 'landing_line', 'landing_short_line', 'waited', 'fee', 'fee_line', 'amount', 'last4', 'extras', 'card_link', 'hi_name', 'dropoff_to', 'signer', 'contact', 'passenger_name', 'cellphone', 'destination', 'flight_info_line', 'vehicle_choice', 'passenger_count', 'bag_count', 'landing_block', 'chauffeur_block', 'track_block', 'flight_remind_line', 'chauffeur_info_line'];
   const INCIDENT_KINDS = { accident: 'Accident', damage: 'Vehicle damage', injury: 'Injury', complaint: 'Complaint', lost_item: 'Lost item', other: 'Other' };
-  const DEFAULT_CLIENT_MSGS = { confirmText: true, confirmEmail: true, officeNew: true, remind24: true, approach: true, review: true, reviewPrivate: true, invoiceRemind48: true, reviewDelayMin: 0, reviewUrl: '', reviewTripadvisor: '', reviewYelp: '' };
+  const DEFAULT_CLIENT_MSGS = { confirmText: true, confirmEmail: true, officeNew: true, remind24: true, approach: true, review: true, reviewPrivate: true, invoiceRemind48: true, officePaid: true, reviewDelayMin: 0, reviewUrl: '', reviewTripadvisor: '', reviewYelp: '' };
   // Corporate accounts: payment terms in days (0 = due on receipt).
   const ACCOUNT_TERMS = [0, 15, 30, 45];
   // Smart dispatch: auto-assign, accept timer, reminders, late-start alert.
@@ -4655,7 +4655,7 @@
     def('dispatch.saveClientMsgs', ['admin'], true, (ctx, a) => {
       const r = a.settings || {}, cur = cmsg(ctx.company);
       const b = (k) => (k in r ? !!r[k] : cur[k]);
-      ctx.company.clientMsgs = { confirmText: b('confirmText'), confirmEmail: b('confirmEmail'), officeNew: b('officeNew'), remind24: b('remind24'), approach: b('approach'), review: b('review'), reviewPrivate: b('reviewPrivate'), invoiceRemind48: b('invoiceRemind48'), reviewDelayMin: Math.min(1440, Math.max(0, Math.round(num(r.reviewDelayMin, cur.reviewDelayMin)))) };
+      ctx.company.clientMsgs = { confirmText: b('confirmText'), confirmEmail: b('confirmEmail'), officeNew: b('officeNew'), remind24: b('remind24'), approach: b('approach'), review: b('review'), reviewPrivate: b('reviewPrivate'), invoiceRemind48: b('invoiceRemind48'), officePaid: b('officePaid'), reviewDelayMin: Math.min(1440, Math.max(0, Math.round(num(r.reviewDelayMin, cur.reviewDelayMin)))) };
       // Optional outside review page (Google, Yelp). Empty: our own review page.
       for (const [k, label] of [['reviewUrl', 'Google review link'], ['reviewTripadvisor', 'Tripadvisor review link'], ['reviewYelp', 'Yelp review link']]) {
         const ru = k in r ? str(r[k], 300) : cur[k] || '';
@@ -6912,9 +6912,21 @@
         log(t, 'paid', inv.paidBy || 'Office', `Paid on invoice ${inv.number}${method ? ` (${method})` : ''}`);
       }
     }
+    // Email to the office when a customer pays an invoice by card (Dawit
+    // 2026-12-13). Not when the office itself marks the invoice paid.
+    function officePaidMail(inv) {
+      const c = findCompany(inv.companyId), office = officeEmail(c);
+      if (!c || !office || cmsg(c).officePaid === false) return;
+      const acc = db.accounts.find((x) => x.id === inv.accountId);
+      const who = (inv.billTo && inv.billTo.name) || (acc && acc.name) || 'A customer';
+      const first = db.trips.find((t) => t.invoiceId === inv.id);
+      const lines = [`${who} paid invoice ${inv.number}.`, '', `Amount: $${money(inv.total)}`, `Paid with: ${inv.paidBy || 'Card'}`, `Paid on: ${fmtLocal(inv.paidAt, c, true)}`, '', 'Rides on this invoice:',
+        ...inv.lines.map((l) => `${l.ref}: ${fmtLocal(l.date, c, true)}, ${l.passenger}: $${money(l.amount)}`)];
+      db.messages.unshift({ id: id('msg'), companyId: c.id, ...(first ? { tripId: first.id, ref: first.ref } : {}), at: now().toISOString(), recipient: office, channel: 'email', subject: `Paid: invoice ${inv.number}, $${money(inv.total)}, ${who}`, body: lines.join('\n'), kind: 'office_paid' });
+    }
     function acctChargeDone(inv, r) {
       if (r.ok) {
-        invoicePaid(inv, 'card', { charge: { ...inv.charge, status: 'paid', ref: str(r.ref, 80) } });
+        invoicePaid(inv, 'card', { charge: { ...inv.charge, status: 'paid', ref: str(r.ref, 80) } }); officePaidMail(inv);
       } else inv.charge = { ...inv.charge, status: 'failed', error: str(r.error, 200) || 'Card declined' };
     }
     def('dispatch.invoices', STAFF, false, (ctx) => db.clientInvoices.filter((i) => i.companyId === ctx.company.id).sort((x, y) => y.issuedAt.localeCompare(x.issuedAt)).map(invView));
@@ -7001,7 +7013,7 @@
       if (!cardsOn(c)) fail("Card payments aren't set up yet.");
       const k = demoCard(a.card || a, (inv.billTo && inv.billTo.name) || '');
       if (k.last4 === '0341') fail('The card was declined. Try another card.');
-      invoicePaid(inv, 'card', { paidBy: `${k.brand} ending ${k.last4}` });
+      invoicePaid(inv, 'card', { paidBy: `${k.brand} ending ${k.last4}` }); officePaidMail(inv);
       return invPayPage(inv);
     });
 
@@ -9189,7 +9201,7 @@
           const c = findCompany(inv.companyId);
           if (!acctRef(c) || acctRef(c) !== p.account) fail('Payment account does not match.', 403);
           if (inv.stripeSession !== p.sessionId) {
-            if (inv.status === 'open') invoicePaid(inv, 'card', { paidBy: `Card ending ${str(p.last4, 4) || '••••'}`, stripeSession: p.sessionId, paidAmount: round2(p.amount / 100) });
+            if (inv.status === 'open') { invoicePaid(inv, 'card', { paidBy: `Card ending ${str(p.last4, 4) || '••••'}`, stripeSession: p.sessionId, paidAmount: round2(p.amount / 100) }); officePaidMail(inv); }
             // Paid twice (or after it was voided): keep a note so the office refunds it.
             else inv.extraPayments = [...(inv.extraPayments || []), { at: now().toISOString(), amount: round2(p.amount / 100), session: p.sessionId }];
           }
