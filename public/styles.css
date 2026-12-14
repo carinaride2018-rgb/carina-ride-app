@@ -1217,3 +1217,6 @@ html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 /* Booking widget inside another website's frame (/embed). */
 html.embed .topbar, html.embed .demobar, html.embed .appfoot, html.embed .pgbackwrap, html.embed .bh-auth { display: none !important; }
 html.embed main#view { padding-top: 12px; }
+
+/* By-the-hour rides stand out in every list */
+.hrtag { display: inline-block; font-size: 12px; font-weight: 700; padding: 2px 9px; border-radius: 6px; background: #5b3fd6; color: #fff; white-space: nowrap; margin-bottom: 3px; }
