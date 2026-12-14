@@ -4228,18 +4228,30 @@
         $$('[data-key]', $('#ib-list', v)).forEach((b) => b.setAttribute('aria-current', String(b.dataset.key === th.key)));
         const sig = JSON.stringify(th); if (sig === lastTh) return; lastTh = sig;
         const head = `${esc(th.key)}|${inboxOpen.tripId || ''}`;
-        const blocked = !P.bookings ? "Your access level can't send texts. Ask your company admin." : th.optedOut ? 'They texted STOP, so texts to this number are off until they text START. Call or email them instead.' : th.noConsent ? "This passenger didn't agree to texts when they booked. Call or email them instead." : '';
+        const blocked = !P.bookings ? "Your access level can't send texts. Ask your company admin." : th.optedOut ? 'They texted STOP, so texts to this number are off until they text START. Call or email them instead.' : th.noConsent ? "This passenger didn't agree to texts when they booked. Call or email them instead." : !th.phone ? 'This message came with no phone number, so there is no number to text. Use the email or details in the message.' : '';
         if (head !== openSig || !$('#ib-form', box)) {
           openSig = head;
           box.innerHTML = `<div class="ib-head"><button class="btn sm ib-back" type="button" id="ib-back" aria-label="All conversations">‹</button>
               <div class="grow"><b>${who(th)}</b>${th.who ? ` <span class="pill">${esc(th.who)}</span>` : ''}
-              <div class="small muted">${th.phone ? `<a href="tel:${esc(th.phone)}">${esc(th.phone)}</a>` : ''}${th.trip ? ` · <button type="button" class="linkbtn" id="ib-trip">${esc(th.trip.ref)}, ${esc(fmtDT(th.trip.pickupAt))}</button>` : ''}</div></div>${th.phone ? '<button class="btn sm primary" type="button" id="ib-call">Call</button>' : ''}</div>
+              <div class="small muted">${th.phone ? `<a href="tel:${esc(th.phone)}">${esc(th.phone)}</a>` : ''}${th.trip ? ` · <button type="button" class="linkbtn" id="ib-trip">${esc(th.trip.ref)}, ${esc(fmtDT(th.trip.pickupAt))}</button>` : ''}</div></div>${th.phone ? '<button class="btn sm primary" type="button" id="ib-call">Call</button>' : ''}${P.bookings && !inboxOpen.tripId ? '<button class="btn sm danger" type="button" id="ib-del">Delete</button>' : ''}</div>
             <div class="ib-msgs" id="ib-msgs"></div>
             <form class="ib-form" id="ib-form" novalidate><textarea class="input" id="ib-text" rows="2" maxlength="560" placeholder="Type a reply…" aria-label="Reply" ${blocked ? 'disabled' : ''}></textarea><button class="btn primary" type="submit" ${blocked ? 'disabled' : ''}>Send</button></form>
             <p class="small faint" id="ib-note"></p>`;
           $('#ib-back', box).onclick = () => { inboxOpen = null; ib.classList.remove('open'); openSig = ''; lastTh = ''; box.innerHTML = '<p class="faint ib-pick">Pick a conversation to read it and reply.</p>'; last = ''; refresh(); };
           const ibc = $('#ib-call', box); if (ibc) ibc.onclick = () => officeCall(ibc, { phone: th.phone, name: th.name || '' }, th.name ? th.name.split(' ')[0] : th.phone);
           const tb = $('#ib-trip', box); if (tb) tb.onclick = () => tripModal(th.trip.id, () => { lastTh = ''; refresh(); });
+          const del = $('#ib-del', box);
+          if (del) del.onclick = () => {
+            if (!del.dataset.armed) { del.dataset.armed = '1'; del.textContent = 'Click again to delete'; setTimeout(() => { if (del.isConnected) { delete del.dataset.armed; del.textContent = 'Delete'; } }, 4000); return; }
+            busy(del, async () => {
+              try {
+                await api('dispatch.inboxDelete', { key: th.key });
+                inboxOpen = null; ib.classList.remove('open'); openSig = ''; lastTh = ''; last = '';
+                box.innerHTML = '<p class="faint ib-pick">Pick a conversation to read it and reply.</p>';
+                toast('Conversation deleted.'); refresh();
+              } catch (err) { toast(err.message, true); }
+            });
+          };
           const f = $('#ib-form', box), ta = $('#ib-text', box);
           ta.onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); f.requestSubmit(); } };
           f.onsubmit = (e) => {

@@ -2645,7 +2645,7 @@
     };
     const PERM_OF = {};
     for (const [perm, names] of Object.entries({
-      bookings: ['dispatch.createTrip', 'dispatch.deleteTrips', 'dispatch.closePast', 'dispatch.updateTrip', 'dispatch.resendConfirmation', 'dispatch.sendReceipt', 'dispatch.setStatus', 'dispatch.cancelSeries', 'dispatch.noShow', 'dispatch.noShowNo', 'dispatch.importTrips', 'dispatch.applyFlight', 'dispatch.sendCardLink', 'dispatch.inboxSend', 'dispatch.saveQuote', 'dispatch.sendQuote', 'dispatch.quoteAction'],
+      bookings: ['dispatch.createTrip', 'dispatch.deleteTrips', 'dispatch.inboxDelete', 'dispatch.closePast', 'dispatch.updateTrip', 'dispatch.resendConfirmation', 'dispatch.sendReceipt', 'dispatch.setStatus', 'dispatch.cancelSeries', 'dispatch.noShow', 'dispatch.noShowNo', 'dispatch.importTrips', 'dispatch.applyFlight', 'dispatch.sendCardLink', 'dispatch.inboxSend', 'dispatch.saveQuote', 'dispatch.sendQuote', 'dispatch.quoteAction'],
       assign: ['dispatch.assign', 'dispatch.autoAssign', 'network.offer', 'network.respond', 'network.cancelOffer', 'network.handBack'],
       payments: ['dispatch.chargeCard', 'dispatch.markPaid', 'network.settle'],
       customers: ['dispatch.saveCustomer', 'dispatch.deleteCustomer', 'dispatch.sendCustomerLogin', 'dispatch.saveAccount', 'dispatch.accountBooker', 'dispatch.bizRequests', 'dispatch.reviewBiz', 'dispatch.createInvoice', 'dispatch.invoiceAction', 'dispatch.invoices', 'dispatch.invoice'],
@@ -5450,7 +5450,10 @@
         if (!key) fail('This ride has no passenger phone number.');
         return { key, tripId: t.id };
       }
-      const key = phoneKey(a.key);
+      // A message left in the website chat or on a call with no number has a key
+      // that is not a phone number (chat-…, call-…): open it by that key.
+      const raw = str(a.key, 80);
+      const key = phoneKey(raw) || (raw !== 'deleted' && inboxOf().some((x) => x.companyId === ctx.company.id && x.key === raw) ? raw : '');
       if (!key) fail('Conversation not found.', 404);
       return { key, tripId: null };
     }
@@ -5461,6 +5464,15 @@
       const { key, tripId } = threadKey(ctx, a);
       for (const x of inboxOf()) if (x.companyId === ctx.company.id && x.key === key && x.dir === 'in' && !x.read) { x.read = true; x.readBy = ctx.user.name; ctx.dirty = true; }
       return threadView(ctx.company, key, tripId);
+    });
+    // Delete a conversation from the Inbox: the texts they sent and the office's
+    // answers. The ride's own message log and the phone number stay as they are.
+    def('dispatch.inboxDelete', STAFF, true, (ctx, a) => {
+      const { key } = threadKey(ctx, a);
+      const all = inboxOf();
+      const n = all.filter((x) => x.companyId === ctx.company.id && x.key === key).length;
+      db.inbox = all.filter((x) => !(x.companyId === ctx.company.id && x.key === key));
+      return { deleted: n, unread: unreadTexts(ctx.company) };
     });
     def('dispatch.inboxSend', STAFF, true, (ctx, a) => {
       const c = ctx.company;
