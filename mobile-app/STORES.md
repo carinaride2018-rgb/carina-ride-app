@@ -10,6 +10,52 @@ The app name is a placeholder (**LimoRelay**, id `com.limorelay.app`). Change
 both in `app-settings.json` before the first upload: the id can never change
 once an app is in a store.
 
+## Phone features (version 1.1, December 2026)
+
+The app adds these on top of the website, so it is a real phone app and not
+just a website in a frame. The code is `src/app-layer.js` (copied into the app
+when it is built) plus a few lines in `MainActivity.java` (Android) and
+`SceneDelegate.swift` (iPhone). The website itself did not change.
+
+| Feature | What the person sees |
+| --- | --- |
+| Bottom tab bar with icons | My trips, Book a ride, Profile at the bottom, like other phone apps |
+| Face ID / fingerprint sign-in | After the first sign-in: "Use Face ID to sign in?" Next time one tap signs in. Password kept in the phone's Keychain / Keystore |
+| App lock | Settings > "Lock the app with Face ID": asks again after 1 minute away |
+| App settings screen | Header button "Settings": notifications, Face ID, app lock, vibration, share, refresh, location, privacy, terms, delete account, sign out, app version |
+| Push notifications | Same as before, through Apple and Google |
+| Driver GPS in the background | Location keeps going to dispatch with the screen off during a trip. Android shows a "Trip in progress" notice. Screen stays on while sharing |
+| Haptics | A short buzz on taps, a success / error buzz with messages |
+| Native share sheet | Share the company booking page, trip links |
+| Pull to refresh | iPhone's own pull-down control; same on Android |
+| Swipe back (iPhone) | Swipe from the left edge to go back |
+| In-app browser | Outside links, privacy and terms open in a browser sheet, not out of the app |
+| Offline | "No internet connection" banner, and an offline screen if the app starts with no signal |
+| Launch screen, status bar | LimoRelay launch screen; status bar matches the page (white or dark) |
+| Sign-in screen | The app opens on a clean "Welcome / Sign in" screen, not the website's sales page |
+
+## Review notes to paste (App Store Connect and Play Console)
+
+> LimoRelay is a booking and dispatch app for limousine companies. Passengers
+> book rides and follow their chauffeur. Chauffeurs get trips, update the trip
+> status and share their location during a trip (background location, only
+> while a trip is in progress). Dispatchers assign trips. Phone features:
+> push notifications, Face ID sign-in and app lock, background trip location,
+> share sheet, haptics, offline mode. Account deletion: Settings > Delete my account.
+> Test logins: passenger `<email>` / `<password>`, chauffeur `<email>` / `<password>`.
+> To see location sharing, sign in as the chauffeur, open the test trip and
+> press "On the way".
+
+Make the two test logins on the live site (a customer and a chauffeur in your
+company, with one upcoming test trip for the chauffeur) before you submit.
+
+Google Play also asks, because of the background trip location:
+- **Foreground service form** (App content > Foreground service permissions):
+  type "Location", reason "Chauffeur shares location with dispatch during a trip",
+  plus a short screen video of pressing "On the way".
+- **Data safety:** location (precise), collected, shared with the company, for app
+  functionality; name, email, phone for account management.
+
 ## What's ready
 - Android and iPhone projects (`android/`, `ios/`), icons and launch screens for every size.
 - Notifications through Apple and Google (`web-app-additions/nativepush.js` for the server).
@@ -60,10 +106,12 @@ once an app is in a store.
 ## Store review: what could get it rejected, and how this handles it
 
 - **"Just a website in a wrapper"** (Apple guideline 4.2). Apple turns down apps that
-  only show a website. This app has real phone notifications, a native launch screen,
-  an offline screen, location for chauffeurs and camera/photo access, and it is a
-  signed-in work tool for chauffeurs and dispatch, which Apple treats well. In the
-  review notes, describe the chauffeur and dispatch features and give test logins.
+  only show a website. This app adds the phone features listed above (Face ID,
+  background trip location, notifications, share sheet, haptics, tab bar, settings
+  screen, offline mode), and it is a signed-in work tool for chauffeurs and dispatch,
+  which Apple treats well. Use the review notes above and give test logins.
+- **Background location** (Apple 2.5.4 / 5.1.1): only while a trip is in progress, and
+  the reason text says so. The reviewer must be able to see it: give a chauffeur login.
 - **Account deletion** (Apple 5.1.1, Google user-data policy): required, see the website changes.
 - **Selling the software in the iPhone app** (Apple 3.1.1): hidden in the iPhone app,
   see the website changes. Riders paying for rides by card is allowed.

@@ -4,4 +4,6 @@
     <string name="title_activity_main">LimoRelay</string>
     <string name="package_name">com.limorelay.app</string>
     <string name="custom_url_scheme">com.limorelay.app</string>
+    <!-- Shown on the "Trip in progress" notification while a chauffeur shares location. -->
+    <string name="capacitor_background_geolocation_notification_channel_name">Trip location</string>
 </resources>
