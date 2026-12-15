@@ -3731,11 +3731,13 @@
       const n = now();
       const monday = new Date(n); monday.setHours(0, 0, 0, 0); monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7));
       const week = db.trips.filter((t) => t.driverId === ctx.user.id && t.status === 'completed' && new Date(t.pickupAt) >= monday);
+      const thisMonth = localParts(n.toISOString(), ctx.company.timezone).date.slice(0, 7);
       return {
         me: { ...pubUser(ctx.user), payType: ctx.user.payType, payRate: ctx.user.payRate },
         vehicles: db.vehicles.filter((v) => v.companyId === ctx.company.id && (v.status === 'active' || v.id === ctx.user.vehicleId)).map((v) => ({ id: v.id, name: v.name, plate: v.plate || '', type: v.type })),
         // With app calling on, the chauffeur calls and texts through the app, so the passenger's number stays private.
-        trips: db.trips.filter((t) => t.driverId === ctx.user.id && t.status !== 'cancelled').sort((x, y) => x.pickupAt.localeCompare(y.pickupAt)).map(tripView)
+        // Completed rides: this calendar month only, in the company's time zone (Dawit 2026-12-14).
+        trips: db.trips.filter((t) => t.driverId === ctx.user.id && t.status !== 'cancelled' && (t.status !== 'completed' || localParts(t.pickupAt, ctx.company.timezone).date.slice(0, 7) === thisMonth)).sort((x, y) => x.pickupAt.localeCompare(y.pickupAt)).map(tripView)
           .map((v) => ({ ...v, canCall: !!v.passengerPhone, chatNew: Math.max(0, (v.chat || []).filter((x) => x.from === 'passenger').length - ((db.trips.find((x) => x.id === v.id) || {}).chatSeenDriverP || 0)), ...(bridgeOn() ? { passengerPhone: '' } : {}) })),
         week: { from: monday.toISOString(), ...driverPay(ctx.user, week) },
         stats: driverStats(ctx.user, 30),
