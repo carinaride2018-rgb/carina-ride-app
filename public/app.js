@@ -4894,12 +4894,13 @@
           body: `<form id="cf-form" class="stack" novalidate>
             <label class="check"><input type="checkbox" name="toPassenger" ${t.passengerEmail || canText ? 'checked' : 'disabled'}><span>Passenger: ${esc([t.passengerEmail, canText ? t.passengerPhone : ''].filter(Boolean).join(' and ') || 'no email or mobile on this reservation')}</span></label>
             <label class="field"><span>Also email the confirmation to (optional)</span><input name="also" type="text" inputmode="email" autocomplete="off" placeholder="assistant@example.com"><span class="hint">Another person, for example an assistant or the person who pays. For more than one, put a comma between the emails. The passenger's email on the reservation stays the same.</span></label>
+            ${t.passengerPhone ? `<label class="check"><input type="checkbox" name="textIt"><span>The customer asked for it by text: text it to ${esc(t.passengerPhone)}${t.smsOk === false ? '<br><span class="hint">This passenger did not tick the texts box. Tick this only when they asked you for a text. It sends this one text.</span>' : ''}</span></label>` : ''}
             <div id="cf-err"></div></form>`,
           footer: '<button class="btn" type="button" data-close>Cancel</button><button class="btn primary" type="button" id="cf-go">Send confirmation</button>' });
         $('[data-close]', cm2).onclick = closeModal;
         $('#cf-go', cm2).onclick = (e) => busy(e.currentTarget, async () => {
           const fd = formData($('#cf-form', cm2));
-          try { const r = await api('dispatch.resendConfirmation', { id, toPassenger: !!fd.toPassenger, also: fd.also }); toast(`Confirmation sent to ${r.sent.join(' and ')}.`); closeModal(); } catch (err) { showErr($('#cf-err', cm2), err); }
+          try { const r = await api('dispatch.resendConfirmation', { id, toPassenger: !!fd.toPassenger, also: fd.also, textIt: !!fd.textIt }); toast(`Confirmation sent to ${r.sent.join(' and ')}.`); closeModal(); } catch (err) { showErr($('#cf-err', cm2), err); }
         });
       };
       $$('[data-grp]', m).forEach((b) => { b.onclick = () => { m._onClose = null; closeModal(); tripModal(b.dataset.grp, done); }; });
@@ -6981,6 +6982,7 @@
               ${sw('reviewPrivate', 'Review page: also ask for a private star rating (off = only your review site buttons)')}
               ${sw('invoiceRemind48', 'Unpaid invoice for upcoming rides: email it again 48 hours before the pickup')}
               ${sw('officePaid', 'Email the office when a customer pays an invoice by card')}
+              ${sw('confirmOnText', 'A customer texts "confirmation" or "details": text the booking confirmation back')}
               ${sw('officeNew', 'Email the office about each new online booking')}
             </div>
             <label class="field" style="max-width:420px"><span>Send the review request this many minutes after the trip ends (0 = right away)</span><input class="input" type="number" name="reviewDelayMin" min="0" max="1440" value="${cm.reviewDelayMin}" ${ro}></label>

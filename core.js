@@ -94,7 +94,7 @@
   };
   const MSG_WORDS = ['company', 'ref', 'passenger', 'pickup_time', 'pickup', 'dropoff', 'vehicle_type', 'passengers', 'ride', 'driver', 'driver_first', 'driver_and', 'vehicle', 'plate', 'vehicle_line', 'car_line', 'total', 'phone', 'flight', 'track_link', 'review_link', 'review_links', 'call_line', 'wrong_line', 'dropoff_line', 'flight_line', 'flight_short_line', 'flight_track_line', 'chauffeur_line', 'track_line', 'landing_line', 'landing_short_line', 'waited', 'fee', 'fee_line', 'amount', 'last4', 'extras', 'card_link', 'hi_name', 'dropoff_to', 'signer', 'contact', 'passenger_name', 'cellphone', 'destination', 'flight_info_line', 'vehicle_choice', 'passenger_count', 'bag_count', 'landing_block', 'chauffeur_block', 'track_block', 'flight_remind_line', 'chauffeur_info_line'];
   const INCIDENT_KINDS = { accident: 'Accident', damage: 'Vehicle damage', injury: 'Injury', complaint: 'Complaint', lost_item: 'Lost item', other: 'Other' };
-  const DEFAULT_CLIENT_MSGS = { confirmText: true, confirmEmail: true, officeNew: true, remind24: true, approach: true, review: true, reviewPrivate: true, invoiceRemind48: true, officePaid: true, reviewDelayMin: 0, reviewUrl: '', reviewTripadvisor: '', reviewYelp: '' };
+  const DEFAULT_CLIENT_MSGS = { confirmText: true, confirmEmail: true, officeNew: true, remind24: true, approach: true, review: true, reviewPrivate: true, invoiceRemind48: true, officePaid: true, confirmOnText: true, reviewDelayMin: 0, reviewUrl: '', reviewTripadvisor: '', reviewYelp: '' };
   // Corporate accounts: payment terms in days (0 = due on receipt).
   const ACCOUNT_TERMS = [0, 15, 30, 45];
   // Smart dispatch: auto-assign, accept timer, reminders, late-start alert.
@@ -4353,14 +4353,17 @@
       if (also.length > 5) fail('Send to 5 other emails at most.');
       const toPassenger = a.toPassenger !== false;
       if (!also.length && !t.passengerEmail && !t.passengerPhone) fail('Add a passenger email or mobile first, or type another email to send it to.');
-      if (!also.length && !toPassenger) fail('Tick the passenger or type an email to send it to.');
+      if (!also.length && !toPassenger && !a.textIt) fail('Tick the passenger or type an email to send it to.');
       const sent = [];
       const put = (recipient, channel, body, kind) => { db.messages.unshift({ id: id('msg'), companyId: t.companyId, tripId: t.id, ref: t.ref, at: now().toISOString(), recipient, channel, body, ...(kind ? { kind } : {}) }); sent.push(recipient); };
       if (toPassenger) {
         if (t.passengerEmail) put(t.passengerEmail, 'email', msgText(t, 'confirm_email') + confirmFooter(t), 'confirm');
-        if (t.passengerPhone && t.smsOk !== false) put(t.passengerPhone, 'sms', msgText(t, 'confirm_sms'));
+        if (t.passengerPhone && t.smsOk !== false && !a.textIt) put(t.passengerPhone, 'sms', msgText(t, 'confirm_sms'));
       }
       for (const e of also) if (!(toPassenger && e === t.passengerEmail)) put(e, 'email', msgText(t, 'confirm_email') + confirmFooter(t), 'confirm');
+      // The customer asked for the confirmation by text: it goes even when the texts box was not ticked.
+      if (a.textIt) { const r = textConfirmation(t, ctx.user.name, 'the customer asked for it'); if (!r.ok) fail(`The text was not sent: ${r.why}.`); sent.push(t.passengerPhone); }
+      if (a.textIt && sent.length === 1) return { sent, trip: tripView(t) };
       if (!sent.length) fail("This passenger didn't agree to texts and has no email. Add an email first, or type another email to send it to.");
       log(t, 'confirm_resent', ctx.user.name, `Confirmation sent again to ${sent.join(' and ')}`);
       return { sent, trip: tripView(t) };
@@ -4674,7 +4677,7 @@
     def('dispatch.saveClientMsgs', ['admin'], true, (ctx, a) => {
       const r = a.settings || {}, cur = cmsg(ctx.company);
       const b = (k) => (k in r ? !!r[k] : cur[k]);
-      ctx.company.clientMsgs = { confirmText: b('confirmText'), confirmEmail: b('confirmEmail'), officeNew: b('officeNew'), remind24: b('remind24'), approach: b('approach'), review: b('review'), reviewPrivate: b('reviewPrivate'), invoiceRemind48: b('invoiceRemind48'), officePaid: b('officePaid'), reviewDelayMin: Math.min(1440, Math.max(0, Math.round(num(r.reviewDelayMin, cur.reviewDelayMin)))) };
+      ctx.company.clientMsgs = { confirmText: b('confirmText'), confirmEmail: b('confirmEmail'), officeNew: b('officeNew'), remind24: b('remind24'), approach: b('approach'), review: b('review'), reviewPrivate: b('reviewPrivate'), invoiceRemind48: b('invoiceRemind48'), officePaid: b('officePaid'), confirmOnText: b('confirmOnText'), reviewDelayMin: Math.min(1440, Math.max(0, Math.round(num(r.reviewDelayMin, cur.reviewDelayMin)))) };
       // Optional outside review page (Google, Yelp). Empty: our own review page.
       for (const [k, label] of [['reviewUrl', 'Google review link'], ['reviewTripadvisor', 'Tripadvisor review link'], ['reviewYelp', 'Yelp review link']]) {
         const ru = k in r ? str(r[k], 300) : cur[k] || '';
@@ -5516,6 +5519,18 @@
       return threadView(c, key, tripId);
     });
     // A text that came in (from the server's Twilio webhook, or the sample data).
+    // The confirmation by text, because the customer asked for it (Dawit 2026-12-15).
+    // Their own request is the consent for this one text, so it goes even when the
+    // texts box was not ticked. A number that texted STOP still gets nothing.
+    function textConfirmation(t, by, how) {
+      if (!t || !t.passengerPhone) return { ok: false, why: 'no mobile number on the ride' };
+      if ((db.smsOptOut || {})[phoneKey(t.passengerPhone)]) return { ok: false, why: 'this number texted STOP' };
+      db.messages.unshift({ id: id('msg'), companyId: t.companyId, tripId: t.id, ref: t.ref, at: now().toISOString(), recipient: t.passengerPhone, channel: 'sms', body: msgText(t, 'confirm_sms'), kind: 'confirm_text', reply: true });
+      t.confirmTextAt = now().toISOString();
+      log(t, 'confirm_resent', by, `Confirmation texted to ${t.passengerPhone}: ${how}`);
+      return { ok: true };
+    }
+    const ASKS_CONFIRM = /\b(confirmation|confirm|itinerary|reservation details|booking details|trip details|ride details|my details)\b/i;
     function takeInbound({ from, body, sid, media, at }) {
       const key = phoneKey(from);
       if (!key) return { ok: false };
@@ -5533,6 +5548,13 @@
       // A passenger's text during the ride also reaches the chauffeur.
       if (p.trip && p.who === 'Passenger' && words && !stop && !start && chatAllowed(p.trip)) {
         try { chatSend(p.trip, 'passenger', (p.trip.passengerName || 'Passenger').split(' ')[0], words, 'sms'); } catch (e) { /* too many or closed */ }
+      }
+      // A customer who texts to ask for the confirmation gets it back by text, once in 10 minutes.
+      const co = companyId && findCompany(companyId);
+      if (co && p.who === 'Passenger' && !stop && !start && words.length <= 160 && ASKS_CONFIRM.test(words) && cmsg(co).confirmOnText !== false) {
+        const mine = db.trips.filter((x) => x.companyId === companyId && phoneKey(x.passengerPhone) === key && !['cancelled', 'completed', 'no_show'].includes(x.status) && new Date(x.pickupAt).getTime() > now().getTime() - 3 * 3600e3)
+          .sort((x, y) => x.pickupAt.localeCompare(y.pickupAt)).slice(0, 3);
+        for (const t of mine) if (!t.confirmTextAt || now().getTime() - new Date(t.confirmTextAt).getTime() > 10 * 60e3) textConfirmation(t, 'System', 'the customer asked by text');
       }
       return { ok: true, routed: !!companyId };
     }
@@ -9519,6 +9541,14 @@
           list = t ? [t] : [];
         }
         return { callerNumberKnown: !!call.key, rides: list.map((t) => rideBrief(t, c)) };
+      },
+      text_confirmation(c, call, a) {
+        let t = a.ref ? byRef(c, a.ref) : null;
+        if (a.ref && (!t || !callerCanSee(call, t))) return { error: 'No ride with that number was booked from this phone. For privacy, offer to transfer the caller to the office.' };
+        if (!t) t = callerTrips(c, call.key).filter((x) => !['cancelled', 'completed', 'no_show'].includes(x.status)).sort((x, y) => x.pickupAt.localeCompare(y.pickupAt))[0];
+        if (!t) return { error: 'No upcoming ride was booked from this phone. Ask for the booking number.' };
+        const r = textConfirmation(t, 'Phone agent', 'the caller asked for it');
+        return r.ok ? { sent: true, ref: t.ref, to: 'the mobile number on the ride' } : { error: `The text could not be sent: ${r.why}. Offer to read the details instead.` };
       },
       cancel_ride(c, call, a) {
         const t = byRef(c, a.ref);
