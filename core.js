@@ -74,7 +74,7 @@
   // Passenger texts and emails a company can reword. {words} in braces are
   // filled in per trip; the *_line ones are whole sentences or empty.
   const MSG_TEMPLATES = {
-    confirm_sms: { label: 'Booking confirmed (text)', text: '{company}: booking {ref} confirmed for {pickup_time} from {pickup}. Total {total}.{landing_short_line}{call_line}' },
+    confirm_sms: { label: 'Booking confirmed (text)', text: '{company}:\nBooking {ref}\nConfirmed for {pickup_date}\nTime: {pickup_clock}\nFrom: {pickup}\nTotal: {total}\n{landing_short_line}\n{call_line}' },
     confirm_email: { label: 'Booking confirmed (email)', text: "Hi {hi_name},\n\nYour ride is confirmed.\n\nTrip confirmation: {ref}\nName: {passenger_name}\nCellphone: {cellphone}\nPickup Date and Time: {pickup_time}\nPickup Address: {pickup}\nDestination: {destination}\n{flight_info_line}Vehicle: {vehicle_choice}\nPassengers: {passenger_count}\nBags: {bag_count}\nTotal: {total}\n{landing_block}\nIf you need to change or cancel, {contact}.\n\nSincerely,\n{signer}" },
     reminder_sms: { label: '24-hour reminder (text)', text: "{company}:\n\nReminder for RES: {ref}\n\nName: {passenger_name}\nPickup Date and Time: {pickup_time}\nPickup Address: {pickup}\nDestination: {destination}\n{flight_remind_line}Vehicle: {vehicle_choice}\nPassengers: {passenger_count}\n{chauffeur_info_line}\nNeed to change something? Call {phone}." },
     reminder_email: { label: '24-hour reminder (email)', text: "{company}:\n\nReminder for RES: {ref}\n\nName: {passenger_name}\nPickup Date and Time: {pickup_time}\nPickup Address: {pickup}\nDestination: {destination}\n{flight_remind_line}Vehicle: {vehicle_choice}\nPassengers: {passenger_count}\n{chauffeur_info_line}\nNeed to change something? Call {phone}.\n\nSincerely,\n{signer}" },
@@ -92,7 +92,7 @@
     card_refund: { label: 'Refund to card', text: '{company}: we refunded {amount} to your card ending {last4} for {ref}.' },
     card_failed: { label: "Card couldn't be charged", text: "{company}: we couldn't charge {amount} to your card ending {last4} for ride {ref}. Please add a card here: {card_link}{call_line}" },
   };
-  const MSG_WORDS = ['company', 'ref', 'passenger', 'pickup_time', 'pickup', 'dropoff', 'vehicle_type', 'passengers', 'ride', 'driver', 'driver_first', 'driver_and', 'vehicle', 'plate', 'vehicle_line', 'car_line', 'total', 'phone', 'flight', 'track_link', 'review_link', 'review_links', 'call_line', 'wrong_line', 'dropoff_line', 'flight_line', 'flight_short_line', 'flight_track_line', 'chauffeur_line', 'track_line', 'landing_line', 'landing_short_line', 'waited', 'fee', 'fee_line', 'amount', 'last4', 'extras', 'card_link', 'hi_name', 'dropoff_to', 'signer', 'contact', 'passenger_name', 'cellphone', 'destination', 'flight_info_line', 'vehicle_choice', 'passenger_count', 'bag_count', 'landing_block', 'chauffeur_block', 'track_block', 'flight_remind_line', 'chauffeur_info_line'];
+  const MSG_WORDS = ['company', 'ref', 'passenger', 'pickup_time', 'pickup_date', 'pickup_clock', 'pickup', 'dropoff', 'vehicle_type', 'passengers', 'ride', 'driver', 'driver_first', 'driver_and', 'vehicle', 'plate', 'vehicle_line', 'car_line', 'total', 'phone', 'flight', 'track_link', 'review_link', 'review_links', 'call_line', 'wrong_line', 'dropoff_line', 'flight_line', 'flight_short_line', 'flight_track_line', 'chauffeur_line', 'track_line', 'landing_line', 'landing_short_line', 'waited', 'fee', 'fee_line', 'amount', 'last4', 'extras', 'card_link', 'hi_name', 'dropoff_to', 'signer', 'contact', 'passenger_name', 'cellphone', 'destination', 'flight_info_line', 'vehicle_choice', 'passenger_count', 'bag_count', 'landing_block', 'chauffeur_block', 'track_block', 'flight_remind_line', 'chauffeur_info_line'];
   const INCIDENT_KINDS = { accident: 'Accident', damage: 'Vehicle damage', injury: 'Injury', complaint: 'Complaint', lost_item: 'Lost item', other: 'Other' };
   const DEFAULT_CLIENT_MSGS = { confirmText: true, confirmEmail: true, officeNew: true, remind24: true, approach: true, review: true, reviewPrivate: true, invoiceRemind48: true, officePaid: true, confirmOnText: true, reviewDelayMin: 0, reviewUrl: '', reviewTripadvisor: '', reviewYelp: '' };
   // Corporate accounts: payment terms in days (0 = due on receipt).
@@ -1088,6 +1088,10 @@
     }
 
     function log(trip, status, by, note) { trip.history.push({ at: now().toISOString(), status, by, ...(note ? { note } : {}) }); }
+    function fmtDay(iso, c) {
+      try { return new Date(iso).toLocaleDateString('en-US', { timeZone: c.timezone || 'America/New_York', weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }); }
+      catch (e) { return iso; }
+    }
     function fmtLocal(iso, c, withDay) {
       try { return new Date(iso).toLocaleString('en-US', { timeZone: c.timezone || 'America/New_York', ...(withDay ? { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' } : {}), hour: 'numeric', minute: '2-digit' }); }
       catch (e) { return iso; }
@@ -1237,6 +1241,7 @@
       const away = (x) => (x.outOfTown ? { timezone: x.outOfTown.tz } : x.tz ? { timezone: x.tz } : c);
       return {
         company: c.name, ref: t.ref, passenger: (t.passengerName || '').split(' ')[0], pickup_time: fmtLocal(t.pickupAt, away(t), true) + (t.outOfTown ? ` ${t.outOfTown.city} time` : ''),
+        pickup_date: fmtDay(t.pickupAt, away(t)), pickup_clock: fmtLocal(t.pickupAt, away(t)) + (t.outOfTown ? ` ${t.outOfTown.city} time` : ''),
         landing_line: lt && lt.status !== 'cancelled' ? ` Your pickup when you land: ${lt.ref}, ${lt.pickup.split(',')[0]}, ${fmtLocal(lt.pickupAt, away(lt), true)}${lt.outOfTown ? ` ${lt.outOfTown.city} time` : ''}, to ${lt.dropoff}. We follow your flight and move it if you land late.` : '',
         landing_short_line: (lt && lt.status !== 'cancelled' ? ` Pickup when you land: ${lt.ref}.` : '') + ((t.groupIds || []).length ? ` Also booked: ${(t.groupIds || []).map((x) => db.trips.find((y) => y.id === x)).filter((x) => x && x.status !== 'cancelled').map((x) => `${x.ref} ${fmtLocal(x.pickupAt, c, true)}`).join(', ')}.` : ''), pickup: t.pickup, dropoff: t.dropoff || '',
         vehicle_type: t.vehicleType, passengers: `${t.passengers} passenger${t.passengers === 1 ? '' : 's'}`,
@@ -1278,7 +1283,9 @@
       const c = findCompany(t.companyId);
       const own = c.templates && c.templates[key];
       const vars = msgVars(t, extra);
-      return withStops(t, (own || MSG_TEMPLATES[key].text).replace(/\{(\w+)\}/g, (m, k) => (k in vars ? vars[k] : m)).replace(/ {2,}/g, ' ').replace(/ +\n/g, '\n').trim());
+      const out = (own || MSG_TEMPLATES[key].text).replace(/\{(\w+)\}/g, (m, k) => (k in vars ? vars[k] : m)).replace(/ {2,}/g, ' ').replace(/ +\n/g, '\n').trim();
+      // The confirmation text: every detail on its own line, no empty lines and no space at the start of a line.
+      return withStops(t, key === 'confirm_sms' ? out.replace(/\n[ \t]+/g, '\n').replace(/\n{2,}/g, '\n') : out);
     }
     // Stops on the way go right under the pickup line, so they sit in the details box.
     function withStops(t, text) {
