@@ -6,6 +6,11 @@ const site = (env.APP_SITE_URL || settings.siteUrl).replace(/\/+$/, '');
 const host = new URL(site).hostname;
 // The offline page's "Try again" button goes back to the site.
 require('fs').writeFileSync(require('path').join(__dirname, 'www', 'site.js'), `window.SITE_URL = ${JSON.stringify(site + (env.APP_START_PATH || settings.startPath || '/'))};\n`);
+// The app layer (tab bar icons, Face ID, haptics, GPS...) is put into every
+// page of the site by the app itself (see MainActivity.java / SceneDelegate.swift).
+const hasFirebase = require('fs').existsSync(require('path').join(__dirname, 'android', 'app', 'google-services.json'));
+const layer = require('fs').readFileSync(require('path').join(__dirname, 'src', 'app-layer.js'), 'utf8');
+require('fs').writeFileSync(require('path').join(__dirname, 'www', 'app-layer.js'), `window.LR_SITE = ${JSON.stringify(site)};\n${layer}`);
 
 module.exports = {
   appId: env.APP_ID || settings.appId,
@@ -21,11 +26,15 @@ module.exports = {
     // the site itself and Stripe's secure card page (it sends people back).
     allowNavigation: [host, 'checkout.stripe.com', '*.stripe.com'],
   },
-  android: { allowMixedContent: false },
+  // useLegacyBridge keeps a chauffeur's location coming in when the app is in the background.
+  // Without Firebase (google-services.json) an Android phone can't get pushes, and
+  // asking for them would crash the app, so the site is told with "LRNoPush".
+  android: { allowMixedContent: false, useLegacyBridge: true, ...(hasFirebase ? {} : { appendUserAgent: 'LRNoPush' }) },
   ios: { contentInset: 'never', limitsNavigationsToAppBoundDomains: false },
   plugins: {
     SplashScreen: { launchShowDuration: 1200, backgroundColor: settings.brandColor, showSpinner: false, androidScaleType: 'CENTER_CROP' },
-    StatusBar: { overlaysWebView: false, style: 'DARK', backgroundColor: settings.brandColor },
+    // The site is white, so the clock and battery icons are dark.
+    StatusBar: { overlaysWebView: false, style: 'LIGHT', backgroundColor: '#ffffff' },
     PushNotifications: { presentationOptions: ['badge', 'sound', 'alert'] },
   },
 };

@@ -36,4 +36,12 @@
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-feature android:name="android.hardware.location.gps" android:required="false" />
+    <!-- Keeps sharing the chauffeur's location with the screen off, with a "Trip in progress" notice. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Fingerprint / face sign-in. -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+    <!-- Haptics (a short buzz on taps). -->
+    <uses-permission android:name="android.permission.VIBRATE" />
 </manifest>

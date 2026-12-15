@@ -24,6 +24,10 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Chauffeurs share their location during a trip so dispatch and the passenger can see where the car is.</string>
+	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+	<string>While a trip is in progress, the chauffeur's location keeps going to dispatch and the passenger, also with the screen off. Sharing stops when the trip is done.</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Sign in and unlock LimoRelay with Face ID instead of typing your password.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Take a photo for your chauffeur profile or a trip receipt.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
@@ -33,6 +37,7 @@
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>remote-notification</string>
+		<string>location</string>
 	</array>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
