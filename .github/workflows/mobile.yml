@@ -14,7 +14,7 @@ on:
         type: boolean
         default: false
   push:
-    paths: ['mobile-app/**', '.github/workflows/mobile.yml']
+    paths: ['mobile-app/**', 'public/**', 'core.js', 'build-demo.js', '.github/workflows/mobile.yml']
 
 env:
   APP_VERSION: ${{ inputs.version || '1.0.0' }}
@@ -40,6 +40,8 @@ jobs:
         if: env.GOOGLE_SERVICES_JSON == ''
         run: |
           node -e "const f='capacitor.config.json',c=require('./'+f);c.android=Object.assign(c.android||{},{appendUserAgent:'LRNoPush'});require('fs').writeFileSync(f,JSON.stringify(c,null,2))"
+      - name: Pack the screens into the app
+        run: node scripts/bundle-web.js
       - run: npx cap sync android
       - name: Upload key
         env: { KS: '${{ secrets.ANDROID_KEYSTORE_BASE64 }}' }
@@ -83,6 +85,8 @@ jobs:
       - uses: actions/setup-node@v5
         with: { node-version: 22 }
       - run: npm ci
+      - name: Pack the screens into the app
+        run: node scripts/bundle-web.js
       - run: npx cap sync ios
       - name: Check build (no Apple account yet)
         if: env.ASC_KEY_ID == ''

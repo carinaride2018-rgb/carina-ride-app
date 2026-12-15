@@ -12,10 +12,18 @@
   // Customer pages show the company's name in the browser tab, not LimoRelay.
   const brandTitle = (co, what) => { if (co && co.name) document.title = `${what} | ${co.name}`; };
   // Welcome videos for business travellers, shown in the Business box of a company's booking page.
-  const BIZ_VIDEOS = { 'carina-ride': 'media/business/carina-ride' };
+  const BIZ_VIDEOS = { 'carina-ride': 'business/carina-ride' }; // under MEDIA
   // The demo build inlines the logo files; the live site loads them from icons/.
   const LOGO = window.LIMO_LOGOS || { light: 'icons/logo-light.svg', dark: 'icons/logo-dark.svg' };
   const DEMO = !!window.LIMO_DEMO;
+  // The demo keeps its own sign-in, so trying it in the phone app never signs you out.
+  const SKEY = DEMO ? 'livery-demo-session' : 'livery-session';
+  // The App Store / Google Play app carries these screens inside it and talks
+  // to the server at LIMO_ORIGIN. On the website it stays empty (same server).
+  const ORIGIN = String(window.LIMO_ORIGIN || '').replace(/\/$/, '');
+  const SITE = ORIGIN || location.origin;
+  const HOST = ORIGIN ? new URL(ORIGIN).hostname : location.hostname;
+  const MEDIA = ORIGIN ? ORIGIN + '/media/' : 'media/';
   // Where this visitor came from, kept for the visit: the ad click words in the
   // address (utm_*, gclid, fbclid) and the website that sent them. The widget
   // passes its website's words as lr_* in the frame address.
@@ -219,7 +227,7 @@
     // Bump DEMO_DATA when the sample data changes (new demo logins, new seed
     // rows): visitors who saved an older copy get the fresh sample data.
     const DEMO_DATA = '44';
-    if (store.get('livery-demo-data') !== DEMO_DATA) { store.set(KEY, null); store.set('livery-session', null); store.set('livery-demo-data', DEMO_DATA); }
+    if (store.get('livery-demo-data') !== DEMO_DATA) { store.set(KEY, null); store.set(SKEY, null); store.set('livery-demo-data', DEMO_DATA); }
     const mem = { db: null };
     const hex = (bytes) => Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
     core = C.createCore({
@@ -240,16 +248,18 @@
   }
 
   let session = null;
-  try { session = JSON.parse(store.get('livery-session') || tabStore.get('livery-session') || 'null'); } catch (e) { session = null; }
+  try { session = JSON.parse(store.get(SKEY) || tabStore.get(SKEY) || 'null'); } catch (e) { session = null; }
   if (EMBED) session = null; // the widget always books as a guest
   let seenInit = false, feedBusy = false, pushSynced = '';
   const setSession = (s) => {
+    const session0 = session;
     session = s; seenInit = false; pushSynced = '';
     // Remember whose screen this was, so signing out lands on that company's own sign-in page.
     if (s && s.user && s.company && s.company.slug && s.user.role !== 'owner') store.set('livery-last', JSON.stringify({ slug: s.company.slug, kind: s.user.role === 'customer' ? 'login' : 'team' }));
+    if (window.LiveryNative && !DEMO) { if (s && s.token && !session0) window.LiveryNative.signedIn(); if (!s) window.LiveryNative.signedOut(); }
     const keep = !s || s.remember !== false;
-    store.set('livery-session', s && keep ? JSON.stringify(s) : null);
-    tabStore.set('livery-session', s && !keep ? JSON.stringify(s) : null);
+    store.set(SKEY, s && keep ? JSON.stringify(s) : null);
+    tabStore.set(SKEY, s && !keep ? JSON.stringify(s) : null);
   };
 
   // Bookings and leads carry where the visitor came from (Reports, Lead sources).
@@ -259,15 +269,20 @@
     if (SRC_METHODS.has(method) && (!session || !session.user || session.user.role === 'customer')) { const src = visitSrc(); if (src) args = { ...(args || {}), src }; }
     try {
       if (DEMO) return await core.call(token, method, args || {});
-      const res = await fetch('/api/' + method, {
+      const res = await fetch(ORIGIN + '/api/' + method, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) },
         body: JSON.stringify(args || {}),
       });
       const body = await res.json().catch(() => ({ ok: false, error: 'The server sent an unreadable reply.' }));
       if (!body.ok) { const e = new Error(body.error || 'Something went wrong.'); e.status = res.status; throw e; }
+      // Phone app: keep the driver's trips on the phone (for no signal) and set the phone's own trip reminders.
+      if (method === 'driver.trips' && window.LiveryNative && body.data) { store.set('livery-driver-trips', JSON.stringify({ at: Date.now(), data: body.data })); window.LiveryNative.tripsLoaded(body.data.trips || []); }
       return body.data;
     } catch (e) {
+      if (method === 'driver.trips' && window.LiveryNative && !e.status) {
+        try { const c = JSON.parse(store.get('livery-driver-trips') || 'null'); if (c && c.data) { toast(`No signal. Showing your trips saved on this phone at ${new Date(c.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.`, true, 6000); return c.data; } } catch (x) { /* nothing saved */ }
+      }
       if (e.status === 401 && !method.startsWith('auth.')) {
         setSession(null); go(signedOutRoute()); toast('Your session ended. Please sign in again.', true);
       }
@@ -278,14 +293,14 @@
   // Card payments and Stripe connection go through the server's /pay/ routes.
   async function payApi(path, args) {
     const token = session && session.token;
-    const res = await fetch('/pay/' + path, { method: 'POST', headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) }, body: JSON.stringify(args || {}) });
+    const res = await fetch(ORIGIN + '/pay/' + path, { method: 'POST', headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) }, body: JSON.stringify(args || {}) });
     const body = await res.json().catch(() => ({ ok: false, error: 'The server sent an unreadable reply.' }));
     if (!body.ok) throw new Error(body.error || 'Something went wrong.');
     return body.data;
   }
   // Which outside services are real on this server (texts, email, cards...).
   let liveInfo = null;
-  const getLive = async () => { if (!liveInfo) { try { liveInfo = await api('public.info', { host: location.hostname }); } catch (e) { liveInfo = { live: {}, payMode: 'demo' }; } } return liveInfo; };
+  const getLive = async () => { if (!liveInfo) { try { liveInfo = await api('public.info', { host: HOST }); } catch (e) { liveInfo = { live: {}, payMode: 'demo' }; } } return liveInfo; };
 
   let gmaps = null; // the Google script, loaded once
   const loadGoogle = (key) => gmaps || (gmaps = new Promise((ok, no) => { const sc = document.createElement('script'); sc.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(key)}&v=weekly`; sc.async = true; sc.onload = () => ok(); sc.onerror = () => { gmaps = null; no(new Error('Google Maps did not load')); }; document.head.appendChild(sc); }));
@@ -487,7 +502,7 @@
     const rb = $('#refreshbtn', app);
     if (rb) rb.onclick = async () => { rb.disabled = true; try { const me = await api('auth.me'); setSession({ ...session, user: me.user, company: me.company }); } catch (e) { /* reload anyway */ } location.reload(); };
     const so = $('#signout', app);
-    if (so) so.onclick = async () => { try { await api('auth.logout', { pushEndpoint: await pushEndpoint() }); } catch (e) { /* already gone */ } setSession(null); go(signedOutRoute()); };
+    if (so) so.onclick = async () => { try { await api('auth.logout', { pushEndpoint: await pushEndpoint() }); } catch (e) { /* already gone */ } store.set('livery-driver-trips', null); if (window.LiveryNative) window.LiveryNative.tripsLoaded([]); setSession(null); go(signedOutRoute()); };
     if (DEMO) {
       $$('[data-demo]', app).forEach((b) => { b.onclick = () => demoLogin(b.dataset.demo); });
       const r = $('#demo-reset', app);
@@ -1658,6 +1673,7 @@
           <button class="btn primary big" type="submit">Sign in</button>
           <div><button class="linkbtn small" type="button" id="si-forgot">Forgot password?</button></div>
           <p class="small faint">One sign-in for company owners, dispatchers, chauffeurs and customers. Each person lands on their own screen.</p>
+          ${NATIVE ? '<a class="btn big" href="demo.html">Try the demo with sample data</a><p class="small faint">No account needed. See the dispatch board, driver app and booking with sample trips. Nothing is saved or sent.</p>' : ''}
         </form>
       </section>
       <figure class="lp-visual"><img src="${esc(LOGO.hero || 'icons/hero.svg')}" alt="LimoRelay dispatch board, passenger phone app and a chauffeured sedan" width="1200" height="640"></figure>
@@ -1671,7 +1687,7 @@
       </section>
       ${DEMO ? '' : `<section class="lp-sec lp-video" id="lp-video">
         <div class="stack" style="gap:6px"><span class="label">See it in 60 seconds</span><h2>Booking, dispatch, driver and passenger apps in one minute.</h2></div>
-        <video controls playsinline preload="none" poster="media/limorelay-promo-poster.jpg" width="1280" height="720"><source src="media/limorelay-promo.mp4" type="video/mp4">Your browser can't play this video. <a href="media/limorelay-promo.mp4">Download it</a>.</video>
+        <video controls playsinline preload="none" poster="${MEDIA}limorelay-promo-poster.jpg" width="1280" height="720"><source src="${MEDIA}limorelay-promo.mp4" type="video/mp4">Your browser can't play this video. <a href="${MEDIA}limorelay-promo.mp4">Download it</a>.</video>
       </section>`}
       ${sample ? `<section class="stack lp-sec">
         <span class="label">Try it with sample logins${DEMO ? '' : ' <span class="pwhint">· password demo1234</span>'}</span>
@@ -2242,7 +2258,7 @@
           ${opts.guest && !biz ? `<div class="field" id="bk-gbizf"><span>This ride is</span><div class="modesw" role="radiogroup" aria-label="Personal or business ride"><button type="button" role="radio" data-gbiz="personal" aria-checked="${state.gbiz !== 'business'}">Personal</button><button type="button" role="radio" data-gbiz="business" aria-checked="${state.gbiz === 'business'}">Business<span class="modesw-co">Travelling for work</span></button><span class="modesw-knob" aria-hidden="true"></span></div>
             <div id="bk-gbiz" class="stack gbiz" style="gap:10px"${state.gbiz === 'business' ? '' : ' hidden'}>
               ${opts.info.bizPct ? `<p class="gbiz-offer"><b>${esc(String(opts.info.bizPct))}% off</b> every ride for business travelers.</p>` : ''}
-              ${BIZ_VIDEOS[opts.info.company && opts.info.company.slug] ? `<video class="gbiz-video" controls playsinline muted preload="none" poster="${BIZ_VIDEOS[opts.info.company.slug]}.jpg"><source src="${BIZ_VIDEOS[opts.info.company.slug]}.mp4" type="video/mp4"></video>` : ''}
+              ${BIZ_VIDEOS[opts.info.company && opts.info.company.slug] ? `<video class="gbiz-video" controls playsinline muted preload="none" poster="${MEDIA}${BIZ_VIDEOS[opts.info.company.slug]}.jpg"><source src="${MEDIA}${BIZ_VIDEOS[opts.info.company.slug]}.mp4" type="video/mp4"></video>` : ''}
               <div class="grid2"><label class="field"><span>Company name</span><input id="bk-gbco" autocomplete="organization" value="${esc(state.gbizCo || '')}"></label>
                 <label class="field"><span>Email for invoices <span class="faint">(optional)</span></span><input id="bk-gbmail" type="email" placeholder="Same as your email" value="${esc(state.gbizMail || '')}"></label></div>
               <label class="field"><span>PO number or cost center <span class="faint">(optional)</span></span><input id="bk-gbpo" value="${esc(state.gbizPo || '')}"></label>
@@ -2795,7 +2811,7 @@
       ${info.company.aiPhone ? `<a class="aibox" href="tel:${esc(info.company.aiPhone)}"><span class="aibox-tag">AI agent</span><span class="aibox-text">Book, cancel or edit your bookings</span><b class="aibox-num">${esc(fmtPhone(info.company.aiPhone))}</b></a>` : ''}
       ${info.company.house ? `<section class="hero-house"><h1>Unparalleled chauffeur-driven service, nationwide</h1><p>Late-model cars and professional chauffeurs in cities across the US. See the price first. Enter the pickup time in the pickup city's local time.</p></section>` : ''}
       <div class="morelinks"><a class="eventlink" href="#request.${esc(slug)}"><b>Book your event</b><span class="small">Weddings, proms, corporate events and groups</span></a>
-      <a class="eventlink" href="${EMBED ? `${location.origin}/` : ``}#agent.${esc(slug)}" id="agent-link"${EMBED ? ` target="_blank" rel="noopener"` : ``}><b>Agent sign-up or login</b><span class="small">Travel agents earn commission on every ride</span></a></div>
+      <a class="eventlink" href="${EMBED ? `${SITE}/` : ``}#agent.${esc(slug)}" id="agent-link"${EMBED ? ` target="_blank" rel="noopener"` : ``}><b>Agent sign-up or login</b><span class="small">Travel agents earn commission on every ride</span></a></div>
       ${ret ? `<div class="note" id="bk-retnote">${ret.booked ? `A return for ${esc(ret.from)} is already booked. You can still book another ride below.` : `Return trip for ${esc(ret.from)}. Your details are filled in, with pickup and drop-off swapped. Choose the date and time.`}</div>` : ''}
       <div id="book-host"></div><div id="auth-host"></div>
       ${info.company.house ? `<section class="house-info">
@@ -3622,7 +3638,7 @@
   const NEXT_LABEL = { accepted: 'Start trip: drive to pickup', en_route: "I've arrived at pickup", arrived: 'Passenger on board', on_board: 'Complete trip' };
   const stars = (n) => '★★★★★'.slice(0, Math.round(n)) + '☆☆☆☆☆'.slice(0, 5 - Math.round(n));
   // The driver's phone shares GPS from "on the way" until drop-off. The passenger only sees it while the car is on the way; dispatch sees it on the live map.
-  const gps = { watch: null, tripId: null, last: 0, state: 'idle', latest: null, beat: null, lock: null };
+  const gps = { watch: null, native: null, tripId: null, last: 0, state: 'idle', latest: null, beat: null, lock: null };
   // Send the newest fix at most every 10 s, and again every 30 s while parked,
   // so dispatch never sees a stale car just because the phone stopped moving.
   function gpsSend() {
@@ -3632,8 +3648,18 @@
   }
   function gpsWake() { try { if (gps.tripId && navigator.wakeLock && !gps.lock) navigator.wakeLock.request('screen').then((l) => { gps.lock = l; if (l.addEventListener) l.addEventListener('release', () => { gps.lock = null; }); }).catch(() => {}); } catch (e) { /* not supported */ } }
   function gpsStart() {
+    if (gps.native) { gps.native(); gps.native = null; }
     if (gps.watch != null && navigator.geolocation) navigator.geolocation.clearWatch(gps.watch);
     gps.watch = null;
+    // Phone app: the phone keeps sending the location with the screen locked or the app in the background.
+    if (gps.tripId && NATIVE && NATIVE.watchLocation) {
+      NATIVE.watchLocation((c) => {
+        gps.latest = c;
+        if (gps.state !== 'sharing') { gps.state = 'sharing'; const el = $('#drv-gps'); if (el) el.textContent = GPS_TEXT.sharing; }
+        if (Date.now() - gps.last >= 10000) gpsSend();
+      }, (code) => { gps.state = code === 'denied' ? 'denied' : 'unsupported'; const el = $('#drv-gps'); if (el) el.textContent = GPS_TEXT[gps.state]; }).then((stop) => { if (gps.tripId) gps.native = stop; else stop(); });
+      return;
+    }
     if (!gps.tripId || !navigator.geolocation) return;
     try {
       gps.watch = navigator.geolocation.watchPosition((p) => {
@@ -3648,8 +3674,8 @@
     gps.tripId = tripId; gps.last = 0; gps.latest = null;
     clearInterval(gps.beat); gps.beat = null;
     if (gps.lock) { gps.lock.release().catch(() => {}); gps.lock = null; }
-    if (!tripId) { if (gps.watch != null && navigator.geolocation) navigator.geolocation.clearWatch(gps.watch); gps.watch = null; gps.state = 'idle'; return; }
-    if (!navigator.geolocation) { gps.state = 'unsupported'; return; }
+    if (!tripId) { if (gps.native) { gps.native(); gps.native = null; } if (gps.watch != null && navigator.geolocation) navigator.geolocation.clearWatch(gps.watch); gps.watch = null; gps.state = 'idle'; return; }
+    if (!navigator.geolocation && !(NATIVE && NATIVE.watchLocation)) { gps.state = 'unsupported'; return; }
     gps.state = 'asking';
     gpsStart();
     // Heartbeat: resend the last fix while parked. The screen stays on so the browser keeps sending.
@@ -3660,7 +3686,7 @@
   document.addEventListener('visibilitychange', () => { if (!document.hidden && gps.tripId) { gps.last = 0; gpsStart(); gpsWake(); } });
   const GPS_TEXT = {
     asking: 'Allow location so the passenger can follow you live.',
-    sharing: 'Sharing your location with the passenger and dispatch. Keep this app open on screen during the trip.',
+    sharing: NATIVE ? 'Sharing your location with the passenger and dispatch. It keeps working with the phone locked, until drop-off.' : 'Sharing your location with the passenger and dispatch. Keep this app open on screen during the trip.',
     denied: 'Location is off on this phone. The passenger sees an estimated position.',
     unsupported: 'This phone can’t share location. The passenger sees an estimated position.',
   };
@@ -4312,7 +4338,7 @@
       const mapEl = $('#bd-map'); if (mapEl) mapEl.hidden = g.house || (g.show && !drv.done);
       if (!g.show) { box.innerHTML = ''; return; }
       const all = g.done === g.steps.length;
-      const link = DEMO ? `#book.${session.company.slug}` : g.house ? 'https://booking.limorelay.com' : `${location.origin}/book/${session.company.slug}`;
+      const link = DEMO ? `#book.${session.company.slug}` : g.house ? 'https://booking.limorelay.com' : `${SITE}/book/${session.company.slug}`;
       const sig = JSON.stringify(g); if (box.dataset.sig === sig) return; box.dataset.sig = sig;
       box.innerHTML = `<section class="panel setupguide"><div class="spread"><div class="stack" style="gap:2px"><h2>${all ? 'You’re all set' : 'Get set up'}</h2>
           <p class="small muted" style="margin:0">${all ? 'Your booking page is ready for customers.' : g.house ? `${g.done} of ${g.steps.length} done. Member companies drive the rides, so there are no cars or drivers to add.` : `${g.done} of ${g.steps.length} done. Each step ticks itself off.`}</p></div>
@@ -5825,7 +5851,7 @@
             <label class="switch"><input type="checkbox" name="canCancel" ${s.canCancel ? 'checked' : ''} ${dis}><span>Let the agent cancel rides (late cancellations keep your fee)</span></label>
             <label class="switch"><input type="checkbox" name="onPage" ${s.onPage !== false ? 'checked' : ''} ${dis}><span>Show the agent's number at the top of your booking page (while the agent is on)</span></label>
             <label class="switch"><input type="checkbox" name="chat" ${s.chat ? 'checked' : ''} ${dis}><span>Website chat: the agent answers questions and gives prices in a chat box on your booking page and your website</span></label>
-            <label class="switch"><input type="checkbox" name="chatBook" ${s.chatBook ? 'checked' : ''} ${dis}><span>Let the chat book rides (it asks for name, mobile and flight, confirms the price, then texts the card link)</span></label><span class="small faint">The chat never changes or cancels rides. Without booking switched on, it sends visitors to your booking page. Messages it takes land in the Inbox, and chats show under Recent calls. For your own website, add this line before &lt;/body&gt;: <span class="mono">&lt;script src="${esc((session.company.domain ? 'https://' + session.company.domain : location.origin))}/chat.js" data-company="${esc(session.company.slug)}" async&gt;&lt;/script&gt;</span></span>
+            <label class="switch"><input type="checkbox" name="chatBook" ${s.chatBook ? 'checked' : ''} ${dis}><span>Let the chat book rides (it asks for name, mobile and flight, confirms the price, then texts the card link)</span></label><span class="small faint">The chat never changes or cancels rides. Without booking switched on, it sends visitors to your booking page. Messages it takes land in the Inbox, and chats show under Recent calls. For your own website, add this line before &lt;/body&gt;: <span class="mono">&lt;script src="${esc((session.company.domain ? 'https://' + session.company.domain : SITE))}/chat.js" data-company="${esc(session.company.slug)}" async&gt;&lt;/script&gt;</span></span>
             ${isAdmin ? '<div><button class="btn primary sm" type="submit">Save</button></div>' : '<span class="small faint">Only the company admin can change this.</span>'}
           </form>
           <details class="panel" style="margin-bottom:16px"><summary><b>What callers can say</b> <span class="small muted">(${(d.phrases || []).reduce((n, g) => n + g.phrases.length, 0)} suggestions the agent understands)</span></summary>
@@ -6271,7 +6297,7 @@
       $$('tr[data-q]', v).forEach((r) => { r.onclick = () => quoteModal(r.dataset.q, () => drawQuotes(v)); });
       $('#qt-new', v).onclick = () => quoteModal(null, () => drawQuotes(v));
       $('#qt-link', v).onclick = async () => {
-        const url = DEMO ? `#request.${session.company.slug}` : `${location.origin}${location.pathname}#request.${session.company.slug}`;
+        const url = DEMO ? `#request.${session.company.slug}` : `${SITE}${ORIGIN ? '/' : location.pathname}#request.${session.company.slug}`;
         try { await navigator.clipboard.writeText(url); toast('Request link copied. Put it on your website.'); } catch (e) { toast(`Your request link: ${url}`, false, 8000); }
       };
     }
@@ -7040,7 +7066,7 @@
       try { s = await api('dispatch.settings'); } catch (e) { return showErr(v, e); }
       const ro = isAdmin ? '' : 'disabled';
       const r = s.rates;
-      const link = DEMO ? `#book.${s.company.slug}` : s.company.domain ? `https://${s.company.domain}` : `${location.origin}/book/${s.company.slug}`;
+      const link = DEMO ? `#book.${s.company.slug}` : s.company.domain ? `https://${s.company.domain}` : `${SITE}/book/${s.company.slug}`;
       const num = (k, label, step, hint) => `<label class="field"><span>${label}</span><input id="rs-${k}" name="${k}" type="number" min="0" step="${step || 0.01}" value="${r[k]}" ${ro}>${hint ? `<span class="hint">${hint}</span>` : ''}</label>`;
       v.innerHTML = `<div class="pagehead"><div class="stack" style="gap:4px"><h1>Rates &amp; brand</h1><p class="muted">${isAdmin ? 'Base rates for a sedan. Night, weekend, busy-time and holiday adjustments are in Pricing.' : 'Only the company admin can change these.'}</p></div></div>
         <form id="rs" class="stack" novalidate style="max-width:860px">
@@ -7060,13 +7086,13 @@
               <label class="field"><span>Email</span><input id="rs-email" name="email" value="${esc(s.company.email)}" ${ro}></label></div>
             <div class="field"><span>Your booking page</span><div class="row"><input class="input mono grow" id="rs-link" readonly value="${esc(link)}"><button class="btn" type="button" id="rs-copy">Copy</button><a class="btn" href="#book.${esc(s.company.slug)}">Open</a></div>
               <span class="hint">Link to this from your website, or embed it as a booking widget.</span></div>
-            ${(() => { const code = `<script src="${location.origin}/widget.js" data-company="${s.company.slug}" async></script>`; return `<div class="field"><span>Add booking to your website</span>
+            ${(() => { const code = `<script src="${SITE}/widget.js" data-company="${s.company.slug}" async></script>`; return `<div class="field"><span>Add booking to your website</span>
               <div class="row"><input class="input mono grow" readonly value="${esc(code)}"><button class="btn" type="button" data-copyurl="${esc(code)}">Copy</button></div>
               <span class="hint">Paste this code on your website, just before &lt;/body&gt;. It adds a "Book a ride" button and a "Send us a message" form. Messages come to your Inbox and Leads board.</span></div>`; })()}
             <div class="field"><span>Sign-in pages with your logo</span>
-              <div class="row"><input class="input mono grow" readonly value="${esc(location.origin)}/#team.${esc(s.company.slug)}"><button class="btn" type="button" data-copyurl="${esc(location.origin)}/#team.${esc(s.company.slug)}">Copy</button><a class="btn" href="#team.${esc(s.company.slug)}" target="_blank" rel="noopener">Open</a></div>
+              <div class="row"><input class="input mono grow" readonly value="${esc(SITE)}/#team.${esc(s.company.slug)}"><button class="btn" type="button" data-copyurl="${esc(SITE)}/#team.${esc(s.company.slug)}">Copy</button><a class="btn" href="#team.${esc(s.company.slug)}" target="_blank" rel="noopener">Open</a></div>
               <span class="hint">For your dispatchers and chauffeurs.</span>
-              <div class="row" style="margin-top:8px"><input class="input mono grow" readonly value="${esc(location.origin)}/#login.${esc(s.company.slug)}"><button class="btn" type="button" data-copyurl="${esc(location.origin)}/#login.${esc(s.company.slug)}">Copy</button><a class="btn" href="#login.${esc(s.company.slug)}" target="_blank" rel="noopener">Open</a></div>
+              <div class="row" style="margin-top:8px"><input class="input mono grow" readonly value="${esc(SITE)}/#login.${esc(s.company.slug)}"><button class="btn" type="button" data-copyurl="${esc(SITE)}/#login.${esc(s.company.slug)}">Copy</button><a class="btn" href="#login.${esc(s.company.slug)}" target="_blank" rel="noopener">Open</a></div>
               <span class="hint">For your customers. Signing out also brings each person back to your page.</span></div>
             <label class="field"><span>Your own booking address <span class="faint">(optional)</span></span><input id="rs-domain" name="domain" class="mono" placeholder="book.yourcompany.com" value="${esc(s.company.domain || '')}" ${ro}>
               <span class="hint">Customers see your name in the address bar. After you save, add a CNAME record for this name where you bought the domain, pointing to <span class="mono">livery-9xtm.onrender.com</span>, and ask LimoRelay to turn it on.</span></label>

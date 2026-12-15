@@ -43,6 +43,18 @@
       </array>
     </dict>
 	</dict>
+	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+	<string>During a ride, LimoRelay keeps sharing your location with dispatch and your passenger even when your phone is locked, so they always see where the car is. It stops at drop-off.</string>
+	<key>NSLocationAlwaysUsageDescription</key>
+	<string>During a ride, LimoRelay keeps sharing your location with dispatch and your passenger even when your phone is locked. It stops at drop-off.</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Use Face ID to open LimoRelay quickly while keeping your trips and customer details private.</string>
+	<key>LSApplicationQueriesSchemes</key>
+	<array>
+		<string>maps</string>
+		<string>comgooglemaps</string>
+		<string>waze</string>
+	</array>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Your location is shared with dispatch and your passenger only while you are on a ride, so they can see when you will arrive.</string>
 	<key>NSCameraUsageDescription</key>
@@ -52,6 +64,7 @@
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>remote-notification</string>
+		<string>location</string>
 	</array>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>

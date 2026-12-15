@@ -1,9 +1,13 @@
 # LimoRelay phone apps (App Store and Google Play)
 
 One app, `com.limorelay.app`, for every member company. Drivers, dispatchers and
-passengers download it, sign in, and see their own company's screens. The app
-opens limorelay.com inside a native shell (Capacitor), so website updates reach
-the app right away; only icon, permission or plugin changes need a new store build.
+passengers download it, sign in, and see their own company's screens. The screens
+are packed inside the app (scripts/bundle-web.js copies public/ into www/ at build
+time) and only data comes from limorelay.com, so screen changes need a new store
+build. Phone features: trip GPS that keeps working with the phone locked, trip
+reminders 70 and 15 minutes before pickup, Face ID / fingerprint unlock, a maps
+choice (Apple Maps, Google Maps, Waze), trips kept on the phone for no signal, and
+"Try the demo" on the sign-in screen (sample data, no account) for app reviewers.
 
 ## 1. Accounts (owner does these; they need ID and payment)
 - Apple Developer Program, organization: https://developer.apple.com/programs/enroll ($99/year, needs a D-U-N-S number).
