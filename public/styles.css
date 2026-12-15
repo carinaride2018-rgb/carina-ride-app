@@ -1220,3 +1220,6 @@ html.embed main#view { padding-top: 12px; }
 
 /* By-the-hour rides stand out in every list */
 .hrtag { display: inline-block; font-size: 12px; font-weight: 700; padding: 2px 9px; border-radius: 6px; background: #5b3fd6; color: #fff; white-space: nowrap; margin-bottom: 3px; }
+
+/* Rides longer than 50 miles */
+.hrtag.longtag { background: #c2410c; }

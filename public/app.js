@@ -3865,11 +3865,15 @@
   }
   // A clear mark on every by-the-hour ride, so the office and the driver can get ready (Dawit 2026-12-13).
   const hourlyTag = (t) => (t && t.service === 'hourly' ? `<span class="hrtag">By the hour · ${esc(t.hours)} h</span>` : '');
+  // A clear mark on every ride longer than 50 miles, so the office and the driver can get ready (Dawit 2026-12-14).
+  const LONG_MILES = 50;
+  const longTag = (t) => { const mi = Number(t && t.price && t.price.miles) || 0; return mi > LONG_MILES ? `<span class="hrtag longtag">Long trip · ${Math.round(mi)} mi</span>` : ''; };
+  const tripTags = (t) => [hourlyTag(t), longTag(t)].filter(Boolean).join(' ');
   function routeHtml(t, nav) {
     // nav: the driver's screens. Each address opens in the maps app with one tap.
     const A = (x) => nav ? `<a class="addr" href="${esc(mapsShow(x))}" target="_blank" rel="noopener" title="Open in Maps">${esc(x)}<span class="addr-go">Map</span></a>` : esc(x);
     const stops = (t.stopList || []).map((x, i) => `<span class="bar"></span><span></span><i class="mid"></i><div class="small">Stop: ${A(x)}${t.stopWaits && t.stopWaits[i] != null ? ` <span class="muted">· wait ${t.stopWaits[i]} min</span>` : ''}</div>`).join('');
-    return `${t.service === 'hourly' ? `<div>${hourlyTag(t)}</div>` : ''}<div class="route"><i></i><div>${A(t.pickup)}</div>${stops}${t.dropoff ? `<span class="bar"></span><span></span><i class="end"></i><div>${A(t.dropoff)}</div>` : ''}</div>`;
+    return `${tripTags(t) ? `<div>${tripTags(t)}</div>` : ''}<div class="route"><i></i><div>${A(t.pickup)}</div>${stops}${t.dropoff ? `<span class="bar"></span><span></span><i class="end"></i><div>${A(t.dropoff)}</div>` : ''}</div>`;
   }
   // Suitcases, extras and ride preferences in one line, for every screen.
   function extrasList(t) {
@@ -4540,7 +4544,7 @@
       return `<article class="card ${t.status === 'completed' ? 'done' : ''}" data-id="${t.id}" tabindex="0" ${movable ? 'draggable="true"' : ''}>
         <div class="spread"><span class="t">${esc(fmtTime(t.pickupAt))}${t.pickupAt !== t.scheduledPickupAt ? ' <span class="small faint" title="Moved to match the flight">moved</span>' : ''}</span>${pill(t)}</div>
         <div class="spread"><b>${esc(t.passengerName || 'Passenger')}</b><span class="mono small faint">${esc(t.ref)}</span></div>
-        ${t.service === 'hourly' ? `<div>${hourlyTag(t)}</div>` : ''}<div class="addr">${esc(t.pickup)}</div>
+        ${tripTags(t) ? `<div>${tripTags(t)}</div>` : ''}<div class="addr">${esc(t.pickup)}</div>
         ${t.dropoff ? `<div class="addr">→ ${esc(t.dropoff)}</div>` : `<div class="addr">${t.hours} h as directed</div>`}
         ${f ? `<div class="row small"><span class="mono">✈ ${esc(f.flight)}</span>${flightPill(f)}</div>` : ''}
         ${t.live && !t.live.arrived ? `<div class="small eta">● ${t.live.etaMin} min to pickup · ${t.live.milesLeft} mi</div>` : ''}
@@ -5467,7 +5471,7 @@
         trips = trips.slice(0, shown);
         $('#t-list', v).innerHTML = trips.length ? `<div class="tablewrap"><table><thead><tr><th title="Tick reservations to put on one invoice"></th><th>Pickup</th><th>Ref</th><th>Passenger</th><th>Route</th><th>Vehicle</th><th>Driver</th><th>Status</th><th class="r">Total</th><th></th></tr></thead><tbody>
           ${trips.map((t) => `${dayHead(t)}<tr class="click" data-id="${t.id}"><td>${invOk(t) ? `<input type="checkbox" data-sel="${t.id}" aria-label="Put ${esc(t.ref)} on an invoice" ${sel.has(t.id) ? 'checked' : ''}>` : ''}</td><td class="mono small" style="white-space:nowrap">${esc(fmtDT(t.pickupAt))}</td><td class="mono small">${esc(t.ref)}</td><td>${esc(t.passengerName)}</td>
-            <td class="small" style="min-width:220px">${t.service === 'hourly' ? `${hourlyTag(t)}<br>` : ''}${esc(t.pickup)}${t.dropoff ? `<br><span class="faint">→ ${esc(t.dropoff)}</span>` : ''}${t.flight ? `<br><span class="mono faint">✈ ${esc(t.flight)}</span>` : ''}</td><td class="small">${esc(t.vehicle ? t.vehicle.name : t.vehicleType)}</td>
+            <td class="small" style="min-width:220px">${tripTags(t) ? `${tripTags(t)}<br>` : ''}${esc(t.pickup)}${t.dropoff ? `<br><span class="faint">→ ${esc(t.dropoff)}</span>` : ''}${t.flight ? `<br><span class="mono faint">✈ ${esc(t.flight)}</span>` : ''}</td><td class="small">${esc(t.vehicle ? t.vehicle.name : t.vehicleType)}</td>
             <td class="small">${t.driver ? esc(t.driver.name) : '<span class="warntext">Unassigned</span>'}</td><td>${pill(t)}${t.status === 'cancelled' && t.cancel ? `<div class="small faint" title="${esc(t.cancel.reason || '')}">By ${esc(t.cancel.who)}${t.cancel.reason ? `: ${esc(t.cancel.reason.length > 60 ? t.cancel.reason.slice(0, 58) + '…' : t.cancel.reason)}` : ''}</div>` : ''}</td><td class="r num">${money(t.price.total)}<br>${payPill(t)}</td><td>${canReturn(t) ? `<button class="btn sm nowrap" type="button" data-ret="${t.id}" title="Book the ride back for ${esc(t.passengerName)}">↩ Return</button>` : ''}<button class="btn sm nowrap" type="button" data-del="${t.id}" title="Delete ${esc(t.ref)}">Delete</button></td></tr>`).join('')}
           </tbody></table></div>${more > 0 ? `<div class="row" style="justify-content:center;margin-top:12px"><button class="btn" type="button" id="t-more">Show ${Math.min(more, 50)} more</button></div>` : ''}` : `<div class="panel muted">${w === 'completed' ? 'No completed trips.' : w === 'range' ? `No trips ${{ today: 'today', week: 'this week', month: 'this month' }[when]}.` : all && w !== 'all' ? `No ${w} trips. <button type="button" class="linkbtn" data-when="all">See all trips</button>` : 'No trips match.'}</div>`;
         if (w === 'upcoming' && stale) $('#t-list', v).insertAdjacentHTML('afterbegin', `<div class="note warn" id="t-stale" style="margin-bottom:12px"><b>${stale}</b> earlier ride${stale === 1 ? ' is' : 's are'} not completed or cancelled. ${stale === 1 ? 'It is' : 'They are'} under <button class="linkbtn" type="button" data-when="past">Past</button>.</div>`);
