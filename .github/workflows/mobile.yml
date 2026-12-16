@@ -13,6 +13,10 @@ on:
         description: 'Upload to TestFlight and Google Play internal testing'
         type: boolean
         default: false
+      android_upload:
+        description: 'Also upload the Android build to Google Play (when Upload is ticked)'
+        type: boolean
+        default: true
   push:
     paths: ['mobile-app/**', 'public/**', 'core.js', 'build-demo.js', '.github/workflows/mobile.yml']
 
@@ -63,7 +67,7 @@ jobs:
             mobile-app/android/app/build/outputs/bundle/release/*.aab
             mobile-app/android/app/build/outputs/apk/debug/*.apk
       - name: Upload to Google Play (internal testing)
-        if: inputs.upload && env.ANDROID_KEYSTORE_FILE != ''
+        if: inputs.upload && inputs.android_upload && env.ANDROID_KEYSTORE_FILE != ''
         uses: r0adkll/upload-google-play@v1
         with:
           serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
