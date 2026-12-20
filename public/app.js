@@ -2190,7 +2190,7 @@
           <div class="grid3 whenrow">
             <label class="field"><span>Pickup date</span><input id="bk-date" name="date" type="date" value="${esc(state.date)}" required></label>
             <label class="field"><span>Pickup time${TZ ? ` <small class="faint">(${esc(tzLabel())})</small>` : ''}</span><input id="bk-time" name="time" type="time" step="300" value="${esc(state.time)}" required>${opts.mode !== 'dispatch' && opts.info.minNoticeHours ? `<span class="hint">Book at least ${opts.info.minNoticeHours} hours ahead</span>` : ''}</label>
-            <label class="field" data-show="hourly"><span>Hours</span><input id="bk-hours" name="hours" type="number" min="1" max="24" value="${esc(state.hours)}"><span class="hint">Minimum ${opts.info.rates.minHours} hours</span></label>
+            <label class="field" data-show="hourly"><span>Hours</span><input id="bk-hours" name="hours" type="number" min="1" max="24" value="${esc(state.hours)}"><span class="hint">Minimum ${opts.info.rates.minHours} hours${(opts.info.rates.hourlyMiles == null ? 20 : opts.info.rates.hourlyMiles) > 0 ? ` · ${opts.info.rates.hourlyMiles == null ? 20 : opts.info.rates.hourlyMiles} miles per hour included` : ''}</span></label>
           </div>
           <div class="routebox"><label class="field rpick"><span>Pickup address</span><input id="bk-pickup" name="pickup" autocomplete="off" placeholder="Hotel, airport or street address" value="${esc(state.pickup)}" required></label>${placeChips('bk-pickup')}
           <div class="stack stops" data-hide="hourly" style="gap:8px"><div id="bk-stops"></div>
@@ -7118,6 +7118,7 @@
           </div>
           <div class="panel stack"><h2>Rates</h2>
             <div class="grid3">${num('minHours', 'Minimum hours (by the hour)', 1)}
+              <label class="field"><span>Miles included per hour (by the hour)</span><input name="hourlyMiles" type="number" min="0" max="200" step="1" value="${r.hourlyMiles == null ? 20 : r.hourlyMiles}" ${ro}><span class="hint">Miles past this pay the vehicle's per-mile rate. 0 = no limit.</span></label>
               ${num('gratuityPct', 'Gratuity (%)', 0.5)}${num('taxPct', 'Tax (%)', 0.1)}${num('waitPerMin', 'Wait time per minute ($)')}</div>
             <h3 style="margin-top:6px">Rates by vehicle</h3><p class="small muted">Each vehicle has its own base fare, per mile and minimum fare for a ride from A to B (airport rides included), and its own hourly rate for a ride booked by the hour. A ride never costs less than that vehicle's minimum fare.</p>
             <div class="tablewrap"><table class="ratetable"><thead><tr><th>Vehicle</th><th>Base fare ($)</th><th>Per mile ($)</th><th>Minimum fare ($)</th><th>Hourly ($ per hour)</th></tr></thead><tbody>
@@ -7299,7 +7300,7 @@
         e.preventDefault();
         const f = formData(e.target);
         const rates = {};
-        for (const k of ['minHours', 'gratuityPct', 'taxPct', 'waitPerMin', 'longMiles', 'longPct']) rates[k] = f[k];
+        for (const k of ['minHours', 'hourlyMiles', 'gratuityPct', 'taxPct', 'waitPerMin', 'longMiles', 'longPct']) rates[k] = f[k];
         rates.bags = {}; $$('[data-bags]', v).forEach((i) => { rates.bags[i.dataset.bags] = i.value; });
         rates.flatRates = readFlats();
         for (const k of ['base', 'perMile', 'minFare', 'hourly']) rates[k + 'By'] = {};
