@@ -632,11 +632,19 @@
     const lines = [];
     let fare;
     const lock = ctx.lock && ctx.lock.service === (service === 'hourly' ? 'hourly' : 'ride') ? ctx.lock : null;
+    let billHours = null;
     if (service === 'hourly') {
-      const hours = Math.max(num(b.hours, r.minHours), r.minHours);
+      const booked = Math.max(num(b.hours, r.minHours), r.minHours);
+      // Each hour covers rates.hourlyMiles miles (default 20, 0 = no limit). A longer
+      // trip is billed the hours its miles need: 3 h booked, 80 mi -> 4 h (Dawit 2026-12-20).
+      const perHrMi = r.hourlyMiles == null || r.hourlyMiles === '' ? 20 : num(r.hourlyMiles, 20);
+      const need = perHrMi > 0 && miles > booked * perHrMi ? Math.ceil(miles / perHrMi - 1e-9) : 0;
+      const hours = Math.min(24, Math.max(booked, need));
+      billHours = hours;
       const perHr = lock ? lock.perHr : hourlyRate(r, type);
       fare = hours * perHr;
       lines.push({ label: `${hours} hours × $${money(perHr)}/hr (${type})${lock ? `, your locked rate since ${lock.ref}` : ''}`, amount: round2(fare), kind: 'fare' });
+      if (hours > booked) lines.push({ label: `Changed from ${booked} to ${hours} hours: ${miles} mi trip, ${perHrMi} mi per hour included`, amount: null, kind: 'note' });
     } else {
       const flat = flatFor(company, b, type);
       if (lock) {
@@ -754,8 +762,8 @@
     // Credit saved from business rides, spent on a personal ride.
     let credit = 0;
     if (ctx.creditMax > 0 && total > 0) { credit = round2(Math.min(total, ctx.creditMax)); total = round2(total - credit); lines.push({ label: 'Your business ride credit', amount: -credit, kind: 'credit' }); }
-    if (custom) return { service, vehicleType: type, miles, minutes: route.minutes, lines, locked: lock ? lock.ref : null, fare: custom.fare, surcharges: 0, addons: 0, discounts: 0, subtotal: custom.fare, gratuity: custom.gratuity, tax: 0, extras: 0, adjustment: 0, credit, total, promoError: ctx.promoError || null };
-    return { service, vehicleType: type, miles, minutes: route.minutes, lines, locked: lock ? lock.ref : null, fare, surcharges: round2(surcharges), addons: round2(addons), discounts: round2(discounts), subtotal, gratuity, tax, extras, adjustment: adj, credit, total, promoError: ctx.promoError || null };
+    if (custom) return { service, vehicleType: type, hours: billHours, miles, minutes: route.minutes, lines, locked: lock ? lock.ref : null, fare: custom.fare, surcharges: 0, addons: 0, discounts: 0, subtotal: custom.fare, gratuity: custom.gratuity, tax: 0, extras: 0, adjustment: 0, credit, total, promoError: ctx.promoError || null };
+    return { service, vehicleType: type, hours: billHours, miles, minutes: route.minutes, lines, locked: lock ? lock.ref : null, fare, surcharges: round2(surcharges), addons: round2(addons), discounts: round2(discounts), subtotal, gratuity, tax, extras, adjustment: adj, credit, total, promoError: ctx.promoError || null };
   }
 
   // ---- Factory --------------------------------------------------------------
@@ -2019,6 +2027,7 @@
       };
       if (t.payment.method === 'card_on_file') { t.cardToken = randomId(6); if (customer && customer.card) t.card = clone(customer.card); }
       t.price = priceFor(company, t, ctx);
+      fitHours(t);
       if (t.price.credit > 0 && customer) {
         // The credit is taken now; repricing never takes more than this.
         ctx.creditMax = t.price.credit;
@@ -2071,9 +2080,12 @@
     // (trip window, approved affiliate extras) or the customer's own ride change
     // pass office/customer and price the trip again.
     const priceLocked = (t) => !!(t.payment && (onFile(t) ? payState(t).fare : t.payment.status === 'paid'));
+    // By the hour: a trip longer than the booked hours cover gets the hours its miles need.
+    function fitHours(t) { if (t.service === 'hourly' && t.price && t.price.hours > t.hours) t.hours = t.price.hours; }
     function reprice(t, by) {
       if (!by && priceLocked(t)) return;
       t.price = priceFor(findCompany(t.companyId), t, t.priceCtx);
+      fitHours(t);
       if (t.payment && onFile(t) && (t.payment.charges || []).length) settle(t);
       // The return follows its first ride.
       const r = t.returnId && db.trips.find((x) => x.id === t.returnId && x.returnOf === t.id);
@@ -7610,6 +7622,7 @@
       pos('base', 1000); pos('perMile', 100); pos('minFare', 5000); pos('hourly', 2000); pos('minHours', 24);
       pos('gratuityPct', 50); pos('taxPct', 30); pos('waitPerMin', 20);
       // Long-trip price: blank means off (0 miles) and the full price (100%).
+      if ('hourlyMiles' in r) { const n = String(r.hourlyMiles == null ? '' : r.hourlyMiles).trim() === '' ? 0 : num(r.hourlyMiles, NaN); if (!(n >= 0 && n <= 200)) fail('Check the miles included per hour.'); c.rates.hourlyMiles = round2(n); }
       if ('longMiles' in r) { const n = String(r.longMiles == null ? '' : r.longMiles).trim() === '' ? 0 : num(r.longMiles, NaN); if (!(n >= 0 && n <= 3000)) fail('Check the miles where the long-trip price starts.'); c.rates.longMiles = round2(n); }
       if ('longPct' in r) { const n = String(r.longPct == null ? '' : r.longPct).trim() === '' ? 100 : num(r.longPct, NaN); if (!(n >= 0 && n <= 300)) fail('The long-trip price must be between 0 and 300 percent of the per-mile price.'); c.rates.longPct = round2(n); }
       if (r.multipliers) for (const t of VEHICLE_TYPES) if (t in r.multipliers) {
