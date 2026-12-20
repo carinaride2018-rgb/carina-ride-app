@@ -3547,12 +3547,12 @@
       const price = priceFor(ctx.company, tt, tt.priceCtx);
       const diff = round2(price.total - t.price.total);
       if (a.preview) return { price, diff, fareCharged: onFile(t) && payState(t).fare };
-      const show = (o) => ({ when: fmtLocal(o.pickupAt, ctx.company, true), pickup: o.pickup, dropoff: o.service === 'hourly' ? `${o.hours} h as directed` : o.dropoff, flight: o.flight, vehicle: o.vehicleType, pax: String(o.passengers), bags: String(o.bags || 0), seats: String(o.childSeats || 0), boosters: String(o.boosterSeats || 0), mg: o.meetGreet ? 'Yes' : 'No', name: o.passengerName, phone: o.passengerPhone, stops: (o.stopList || []).join('; '), notes: o.notes });
+      const show = (o) => ({ type: o.service === 'hourly' ? `By the hour, ${o.hours} h` : 'Transfer', when: fmtLocal(o.pickupAt, ctx.company, true), pickup: o.pickup, dropoff: o.service === 'hourly' ? (o.dropoff || 'As directed') : o.dropoff, flight: o.flight, vehicle: o.vehicleType, pax: String(o.passengers), bags: String(o.bags || 0), seats: String(o.childSeats || 0), boosters: String(o.boosterSeats || 0), mg: o.meetGreet ? 'Yes' : 'No', name: o.passengerName, phone: o.passengerPhone, stops: (o.stopList || []).join('; '), notes: o.notes });
       const before = show(t), oldPick = t.pickupAt, oldType = t.vehicleType, oldTotal = t.price.total;
       Object.assign(t, b);
       if (t.pickupAt !== oldPick) t.scheduledPickupAt = t.pickupAt;
       const after = show(t);
-      const LABELS = { when: 'Pickup Date and Time', pickup: 'Pickup Address', dropoff: 'Destination', flight: 'Flight', vehicle: 'Vehicle', pax: 'Passengers', bags: 'Bags', seats: 'Car seats', boosters: 'Booster seats', mg: 'Meet and greet', name: 'Passenger', phone: 'Cellphone', stops: 'Stops', notes: 'Notes' };
+      const LABELS = { type: 'Type of ride', when: 'Pickup Date and Time', pickup: 'Pickup Address', dropoff: 'Destination', flight: 'Flight', vehicle: 'Vehicle', pax: 'Passengers', bags: 'Bags', seats: 'Car seats', boosters: 'Booster seats', mg: 'Meet and greet', name: 'Passenger', phone: 'Cellphone', stops: 'Stops', notes: 'Notes' };
       const changed = Object.keys(LABELS).filter((k) => (before[k] || '') !== (after[k] || '')).map((k) => [LABELS[k], before[k], after[k]]);
       if (!changed.length) fail('Nothing was changed.');
       // A new time or vehicle goes back to dispatch for a chauffeur.
@@ -4197,9 +4197,31 @@
       sweepDispatch(ctx.company, true);
       return { ...tripView(r), landingTrip: lt ? tripView(lt) : null };
     });
+    // The office's number fields (custom price, gratuity, wait, tolls...) onto a trip or a copy.
+    function officeNums(o, p) {
+      if ('milesOverride' in p) o.milesOverride = p.milesOverride === '' || p.milesOverride == null ? null : Math.max(0, num(p.milesOverride, 0));
+      if ('priceOverride' in p) o.priceOverride = p.priceOverride === '' || p.priceOverride == null ? null : Math.max(0, round2(num(p.priceOverride, 0)));
+      if ('customGratPct' in p) o.customGratPct = p.customGratPct === '' || p.customGratPct == null ? null : Math.min(100, Math.max(0, num(p.customGratPct, 0)));
+      if ('waitMin' in p) o.waitMin = Math.max(0, Math.round(num(p.waitMin, 0)));
+      if ('tolls' in p) o.tolls = Math.max(0, round2(num(p.tolls, 0)));
+    }
+    // The office switches a ride between Transfer and By the hour (or changes the
+    // hours): the new price shows before saving (Dawit 2026-12-20).
+    def('dispatch.previewTrip', STAFF, false, (ctx, a) => {
+      const t = ownTrip(ctx, a.id);
+      const p = a.patch || {};
+      const o = { ...clone(t), ...cleanBooking(ctx.company, { ...t, ...p }, { allowPast: true, force: true }) };
+      if (t.invoiceId) o.priceOverride = t.priceOverride;
+      else officeNums(o, p);
+      if (!t.invoiceId && 'adjustment' in p) { const amt = round2(num(p.adjustment && p.adjustment.amount, 0)); o.adjustment = amt ? { amount: amt, reason: str(p.adjustment.reason, 80) } : null; }
+      const price = priceFor(ctx.company, o, o.priceCtx);
+      const s = onFile(t) && cardsOn(ctx.company) ? payState(t) : null;
+      return { price, now: t.price.total, diff: round2(price.total - t.price.total), fareCharged: !!(s && s.fare && !s.pending && t.card), typeChange: o.service !== t.service || (o.service === 'hourly' && o.hours !== t.hours) };
+    });
     def('dispatch.updateTrip', STAFF, true, (ctx, a) => {
       const t = ownTrip(ctx, a.id);
       const p = a.patch || {};
+      const svcBefore = t.service, hoursBefore = t.hours, totalBefore = t.price.total;
       const priceOnly = ['notes', 'priceOverride', 'customGratPct', 'adjustment'];
       if (t.farmout && !t.farmout.outside && Object.keys(p).some((k) => !priceOnly.includes(k))) fail(`This trip is with ${t.farmout.toName}. Take it back from them before changing the details.`);
       const affKey = () => JSON.stringify([t.pickupAt, t.pickup, t.dropoff, t.stopList, t.stopWaits, t.vehicleType, t.passengers, t.bags, t.flight, t.passengerName, t.passengerPhone, t.notes, t.hours, t.service, t.childSeats, t.boosterSeats, t.meetGreet, t.signName]);
@@ -4231,11 +4253,7 @@
         Object.assign(t, b, keepPrice || {});
         if (t.pickupAt !== before) t.scheduledPickupAt = t.pickupAt;
       }
-      if ('milesOverride' in p) t.milesOverride = p.milesOverride === '' || p.milesOverride == null ? null : Math.max(0, num(p.milesOverride, 0));
-      if ('priceOverride' in p) t.priceOverride = p.priceOverride === '' || p.priceOverride == null ? null : Math.max(0, round2(num(p.priceOverride, 0)));
-      if ('customGratPct' in p) t.customGratPct = p.customGratPct === '' || p.customGratPct == null ? null : Math.min(100, Math.max(0, num(p.customGratPct, 0)));
-      if ('waitMin' in p) t.waitMin = Math.max(0, Math.round(num(p.waitMin, 0)));
-      if ('tolls' in p) t.tolls = Math.max(0, round2(num(p.tolls, 0)));
+      officeNums(t, p);
       if ('waiveExtras' in p) {
         const w = !!p.waiveExtras && p.waiveExtras !== 'false';
         if (w !== !!t.waiveExtras) log(t, 'edited', ctx.user.name, w ? 'Extra charges waived' : 'Extra charges back on');
@@ -4254,7 +4272,17 @@
       }
       reprice(t, billKey() !== billBefore ? 'office' : '');
       if (t.flight) checkFlight(t, false);
-      log(t, 'edited', ctx.user.name, closed ? 'Edited after the ride closed' : '');
+      const typeChanged = t.service !== svcBefore || (t.service === 'hourly' && t.hours !== hoursBefore);
+      const typeNote = t.service !== svcBefore ? `Changed to ${t.service === 'hourly' ? `By the hour, ${t.hours} h` : 'Transfer'}` : typeChanged ? `Hours ${hoursBefore} → ${t.hours}` : '';
+      log(t, 'edited', ctx.user.name, [closed ? 'Edited after the ride closed' : '', typeNote, typeChanged && t.price.total !== totalBefore ? `price ${money(totalBefore)} → ${money(t.price.total)}` : ''].filter(Boolean).join(' · '));
+      // Transfer <-> By the hour on a paid card ride: charge or refund the difference now.
+      if (typeChanged && !closed && a.settleCard !== false && onFile(t) && cardsOn(ctx.company)) {
+        const s = payState(t);
+        if (s.fare && !s.pending) {
+          if (s.balance > 0.004 && t.card) queueCharge(t, 'extra', s.balance, ctx.user.name);
+          else if (s.balance < -0.004) queueRefund(t, -s.balance, ctx.user.name);
+        }
+      }
       // A driver already on this ride hears about changes to the time, places or passenger.
       const drv = !closed && new Date(t.pickupAt).getTime() > now().getTime() - 3600e3 && t.driverId && ['assigned', 'accepted', 'en_route', 'arrived', 'on_board'].includes(t.status) && findUser(t.driverId);
       const spNow = specialOf(t), spChanged = JSON.stringify(spNow) !== spBefore && spNow.length > 0;
