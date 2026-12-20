@@ -1223,3 +1223,9 @@ html.embed main#view { padding-top: 12px; }
 
 /* Rides longer than 50 miles */
 .hrtag.longtag { background: #c2410c; }
+/* Office New booking: customer picker (copy details from their last ride) */
+.custpick { position: relative; margin-bottom: 14px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2); }
+.custpick-list { position: absolute; left: 14px; right: 14px; top: calc(100% - 6px); z-index: 30; max-height: 320px; overflow-y: auto; background: var(--surface, #fff); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 10px 30px rgba(0,0,0,.15); padding: 4px; }
+.custpick-item { display: grid; gap: 2px; width: 100%; text-align: left; background: none; border: 0; border-radius: 8px; padding: 8px 10px; font: inherit; color: var(--ink); cursor: pointer; }
+.custpick-item[aria-selected="true"], .custpick-item:hover { background: var(--surface-2); box-shadow: inset 3px 0 0 var(--brand); }
+.custpick-note { margin-top: 8px; color: var(--ink); }

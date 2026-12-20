@@ -4574,16 +4574,68 @@
       const caps = {}; vehicles.filter((x) => x.status === 'active').forEach((x) => { caps[x.type] = Math.max(caps[x.type] || 0, x.capacity); });
       return { rates: s.rates, addons: s.addons, vehicleTypes: C.typesBySize(vehicles).filter((t) => caps[t]).map((t) => { const ct = (s.carTypes || []).find((x) => x.type === t) || {}; return { type: t, capacity: caps[t], bags: ct.bags, carry: ct.carry, photo: ct.photo || '' }; }), accounts: accounts.filter((a) => a.active) };
     }
+    // Office New booking. A customer picker at the top copies everything from
+    // the customer's latest ride into the form (Dawit 2026-12-20); the office
+    // then sets the pickup, date, time and flight.
     async function newBookingModal(done, cust) {
       let info;
       try { info = await bookingInfo(); } catch (e) { return toast(e.message, true); }
-      const m = openModal({ title: 'New booking', wide: true, body: '<div id="nb"></div>' });
-      bookingForm($('#nb', m), {
-        info, mode: 'dispatch', submitLabel: 'Create booking', accounts: info.accounts,
-        initial: cust ? { passengerName: cust.name || '', passengerPhone: cust.phone || '', passengerEmail: cust.email || '', accountId: cust.accountId || '', pickup: (cust.last && cust.last.pickup) || '', dropoff: (cust.last && cust.last.dropoff) || '', passengers: (cust.last && cust.last.passengers) || 1, vehicleType: (cust.last && info.vehicleTypes.some((x) => x.type === cust.last.vehicleType)) ? cust.last.vehicleType : undefined } : undefined,
+      const m = openModal({ title: 'New booking', wide: true, body: `<div class="custpick" id="nb-pick">
+          <label class="field" style="margin:0"><span>Customer <span class="faint">(optional: pick one to copy their details)</span></span>
+          <input class="input" id="nb-cust" type="search" autocomplete="off" placeholder="Type a name, phone or email" aria-label="Find a customer" aria-controls="nb-list"></label>
+          <div class="custpick-list" id="nb-list" role="listbox" hidden></div>
+          <div class="custpick-note small" id="nb-note" hidden></div></div><div id="nb"></div>` });
+      const inp = $('#nb-cust', m), list = $('#nb-list', m), note = $('#nb-note', m);
+      const fromPick = (c) => {
+        const l = c.last || {};
+        const has = (t) => t && info.vehicleTypes.some((x) => x.type === t);
+        return { passengerName: c.name || '', passengerPhone: c.phone || '', passengerEmail: c.email || '', accountId: l.accountId || c.accountId || '',
+          ...(c.last ? { service: l.service, hours: l.hours || info.rates.minHours, pickup: l.pickup, dropoff: l.dropoff, stopList: l.stopList || [], stopWaits: l.stopWaits || [], passengers: l.passengers || 1, bags: l.bags || 0, carryOns: l.carryOns || 0,
+            vehicleType: has(l.vehicleType) ? l.vehicleType : undefined, childSeats: l.childSeats || 0, boosterSeats: l.boosterSeats || 0, meetGreet: !!l.meetGreet, signName: l.signName || '', notes: l.notes || '', prefs: l.prefs || null,
+            poNumber: l.poNumber || '', costCenter: l.costCenter || '', smsOk: l.smsOk !== false } : {}) };
+      };
+      const draw = (initial) => bookingForm($('#nb', m), {
+        info, mode: 'dispatch', submitLabel: 'Create booking', accounts: info.accounts, initial,
         quoteFn: (b) => api('dispatch.quote', { booking: b }),
         onSubmit: async (b) => { const t = await api('dispatch.createTrip', { booking: b }); closeModal(); toast((t.driver ? `${t.ref} created and sent to ${t.driver.name}. Waiting for them to accept.` : `${t.ref} created. Assign a driver next.`) + (t.returnTrip ? ` Return trip ${t.returnTrip.ref} created too.` : '') + ((t.moreTrips || []).length ? ` Also created: ${t.moreTrips.map((x) => x.ref).join(', ')}.` : '') + (t.landingTrip ? ` Landing pickup ${t.landingTrip.ref} ${t.landingTrip.farmout ? `sent to ${t.landingTrip.farmout.toName}` : 'needs a local company'}.` : '')); done && done(); },
       });
+      const pick = (c) => {
+        list.hidden = true; inp.value = c.name || '';
+        draw(fromPick(c));
+        note.hidden = false;
+        note.innerHTML = c.last ? `Copied from ${esc((c.name || '').split(' ')[0])}'s last ride <b>${esc(c.last.ref)}</b> (${esc(fmtDT(c.last.pickupAt))}). <b>Check the pickup, date, time and flight.</b> <button class="linkbtn" type="button" id="nb-clear">Start blank</button>`
+          : `Name, phone and email copied. No past rides to copy. <button class="linkbtn" type="button" id="nb-clear">Start blank</button>`;
+        $('#nb-clear', note).onclick = () => { inp.value = ''; note.hidden = true; draw(undefined); inp.focus(); };
+        const d = $('#bk-date', m); if (d) { d.focus(); d.scrollIntoView({ block: 'center' }); }
+      };
+      let rows = [], act = 0, seq = 0, timer = null;
+      const mark = () => $$('.custpick-item', list).forEach((b) => b.setAttribute('aria-selected', String(+b.dataset.i === act)));
+      const show = (r, q) => {
+        rows = r; act = 0;
+        list.hidden = false;
+        list.innerHTML = r.length ? r.map((c, i) => `<button type="button" class="custpick-item" role="option" data-i="${i}"><span class="spread"><b>${esc(c.name)}</b><span class="small faint">${c.rides ? `${c.rides} ride${c.rides === 1 ? '' : 's'}` : 'No rides yet'}</span></span>
+            <span class="small muted">${[c.agent ? 'Travel agent' : '', c.phone, c.email].filter(Boolean).map(esc).join(' · ')}</span>
+            ${c.last ? `<span class="small faint">Last: ${esc(fmtDT(c.last.pickupAt))} · ${esc(c.last.pickup)}${c.last.dropoff ? ' → ' + esc(c.last.dropoff) : ''}</span>` : ''}</button>`).join('')
+          : `<p class="small faint" style="margin:8px">${q ? `No customer matches “${esc(q)}”. Type the details in the form below.` : 'No customers yet.'}</p>`;
+        mark();
+        $$('.custpick-item', list).forEach((b) => { b.onmousedown = (e) => e.preventDefault(); b.onclick = () => pick(rows[+b.dataset.i]); });
+      };
+      const look = () => { clearTimeout(timer); const q = inp.value.trim(); const my = ++seq;
+        timer = setTimeout(async () => { let r; try { r = await api('dispatch.customerPick', { q }); } catch (e) { return; } if (my === seq && document.activeElement === inp) show(r, q); }, 150); };
+      inp.oninput = look; inp.onfocus = look;
+      inp.onblur = () => setTimeout(() => { list.hidden = true; }, 150);
+      inp.onkeydown = (e) => {
+        if (list.hidden) return;
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); if (rows.length) { act = (act + (e.key === 'ArrowDown' ? 1 : rows.length - 1)) % rows.length; mark(); } }
+        else if (e.key === 'Enter') { e.preventDefault(); if (rows[act]) pick(rows[act]); }
+        else if (e.key === 'Escape') { e.stopPropagation(); list.hidden = true; }
+      };
+      if (cust) {
+        // From "Book for a customer": copy their latest ride too.
+        let full = null;
+        try { full = (await api('dispatch.customerPick', { id: cust.id }))[0]; } catch (e) { /* fall back to what search gave */ }
+        pick(full || { ...cust, last: null });
+      } else draw(undefined);
     }
 
     // Return trip: everything from the first booking, pickup and drop-off
