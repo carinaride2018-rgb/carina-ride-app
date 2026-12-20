@@ -3357,9 +3357,10 @@
             <p class="small muted">Changes are open until ${esc(fmtDT(t.editTerms.until))}. After that, call ${esc(session.company.name)}${session.company.phone ? ` at ${esc(session.company.phone)}` : ''}.</p>
             <label class="field"><span>Pickup date and time</span><input name="pickupAt" type="datetime-local" value="${toLocalInput(new Date(t.pickupAt))}"></label>
             <label class="field"><span>Pickup address</span><input name="pickup" id="ed-pickup" value="${esc(t.pickup)}"></label>
-            ${hourly ? `<label class="field"><span>Hours</span><input name="hours" type="number" min="${ui.info.rates.minHours || 1}" max="24" value="${t.hours}"></label>`
-              : `<label class="field"><span>Drop-off address</span><input name="dropoff" id="ed-dropoff" value="${esc(t.dropoff)}"></label>
-            <label class="field"><span>Stops on the way <span class="faint">(one per line)</span></span><textarea name="stopList" rows="2">${esc((t.stopList || []).join('\n'))}</textarea></label>`}
+            <div class="field"><span>Type of ride</span><div class="seg" id="ed-svc"><button type="button" data-svc="transfer" aria-pressed="${!hourly}">Transfer</button><button type="button" data-svc="hourly" aria-pressed="${hourly}">By the hour</button></div></div>
+            <label class="field" id="ed-hours-box" ${hourly ? '' : 'hidden'}><span>Hours${ui.info.rates.minHours ? ` <span class="faint">(at least ${ui.info.rates.minHours})</span>` : ''}</span><input name="hours" type="number" min="${ui.info.rates.minHours || 1}" max="24" value="${Math.max(t.hours || 0, ui.info.rates.minHours || 1)}"></label>
+            <label class="field"><span id="ed-drop-label">${hourly ? 'Drop-off address <span class="faint">(optional)</span>' : 'Drop-off address'}</span><input name="dropoff" id="ed-dropoff" value="${esc(t.dropoff || '')}"></label>
+            <label class="field" id="ed-stops-box" ${hourly ? 'hidden' : ''}><span>Stops on the way <span class="faint">(one per line)</span></span><textarea name="stopList" rows="2">${esc((t.stopList || []).join('\n'))}</textarea></label>
             <label class="field"><span>Flight number <span class="faint">(airport pickups)</span></span><input name="flight" value="${esc(t.flight || '')}" placeholder="AS 331"></label>
             <label class="field"><span>Vehicle</span><select name="vehicleType">${vts.map((v) => `<option value="${esc(v.type)}" ${v.type === t.vehicleType ? 'selected' : ''}>${esc(v.type)} · up to ${v.capacity} passengers, ${v.bags} suitcases</option>`).join('')}</select></label>
             <div class="grid2"><label class="field"><span>Passengers</span><input name="passengers" type="number" min="1" max="60" value="${t.passengers}"></label><label class="field"><span>Suitcases</span><input name="bags" type="number" min="0" max="40" value="${t.bags || 0}"></label></div>
@@ -3374,11 +3375,21 @@
         $('[data-close]', m).onclick = closeModal;
         addressAutocomplete($('#ed-pickup', m), session.company.slug);
         const dr = $('#ed-dropoff', m); if (dr) addressAutocomplete(dr, session.company.slug);
+        let svc = hourly ? 'hourly' : 'transfer';
+        $$('[data-svc]', m).forEach((btn) => { btn.onclick = () => {
+          svc = btn.dataset.svc;
+          $$('[data-svc]', m).forEach((x) => x.setAttribute('aria-pressed', x.dataset.svc === svc));
+          $('#ed-hours-box', m).hidden = svc !== 'hourly';
+          $('#ed-stops-box', m).hidden = svc === 'hourly';
+          $('#ed-drop-label', m).innerHTML = svc === 'hourly' ? 'Drop-off address <span class="faint">(optional)</span>' : 'Drop-off address';
+          check();
+        }; });
         const read = () => {
-          const f = $('#ed-form', m), b = {};
+          const f = $('#ed-form', m), b = { service: svc };
           for (const el of f.elements) { if (!el.name) continue; b[el.name] = el.type === 'checkbox' ? el.checked : el.value; }
+          if (svc === 'hourly') { delete b.stopList; b.stopWaits = []; b.stopList = []; } else delete b.hours;
           const w = atLocal(b.pickupAt); b.pickupAt = isNaN(w) ? '' : w.toISOString();
-          if ('stopList' in b) { b.stopList = b.stopList.split('\n').map((x) => x.trim()).filter(Boolean); const old = t.stopList || []; b.stopWaits = b.stopList.map((x) => { const i = old.indexOf(x); return i >= 0 && t.stopWaits ? t.stopWaits[i] : ''; }); }
+          if (typeof b.stopList === 'string') { b.stopList = b.stopList.split('\n').map((x) => x.trim()).filter(Boolean); const old = t.stopList || []; b.stopWaits = b.stopList.map((x) => { const i = old.indexOf(x); return i >= 0 && t.stopWaits ? t.stopWaits[i] : ''; }); }
           return b;
         };
         const box = $('#ed-price', m), err = $('#ed-err', m);
@@ -4665,7 +4676,8 @@
               <label class="field"><span>Pickup time</span><input id="te-when" name="pickupAt" type="datetime-local" value="${toLocalInput(new Date(t.pickupAt))}" ${lock}></label>
             </div>
             <label class="field"><span>Pickup</span><input id="te-pickup" name="pickup" autocomplete="off" value="${esc(t.pickup)}" ${lock}></label>
-            <label class="field"><span>Drop-off</span><input id="te-dropoff" name="dropoff" autocomplete="off" value="${esc(t.dropoff)}" ${lock}></label>
+            <div id="te-svcprice" hidden></div>
+            <label class="field"><span id="te-drop-label">${t.service === 'hourly' ? 'Drop-off (optional)' : 'Drop-off'}</span><input id="te-dropoff" name="dropoff" autocomplete="off" value="${esc(t.dropoff)}" ${lock}></label>
             <div class="grid3">
               <label class="field"><span>Vehicle type</span><select id="te-vtype" name="vehicleType" ${lock}>${C.typesBySize(vehicles).map((x) => `<option ${t.vehicleType === x ? 'selected' : ''}>${x}</option>`).join('')}</select></label>
               <label class="field"><span>Passengers</span><input id="te-pax" name="passengers" type="number" min="1" value="${t.passengers}" ${lock}></label>
@@ -4820,11 +4832,9 @@
         if (!confirm('Force save this ride now?\n\nThis skips the address, flight and seat checks. The driver gets a text with the change.')) return;
         force = true; $('#te-form', m).requestSubmit();
       };
-      $('#te-service', m).addEventListener('change', (e) => { $('#te-hours-box', m).hidden = e.target.value !== 'hourly'; });
-      $('#te-form', m).onsubmit = async (e) => {
-        e.preventDefault();
-        const useForce = force; force = false;
-        const fd = formData(e.target);
+      // The patch the form would save; also used for the price preview.
+      const tePatch = (form) => {
+        const fd = formData(form);
         const { adjAmount, adjReason, ...f2 } = fd;
         f2.adjustment = { amount: adjAmount, reason: adjReason };
         if (f2.pickupAt) f2.pickupAt = atLocal(f2.pickupAt).toISOString();
@@ -4832,8 +4842,41 @@
         if (!String(f2.stopList || '').trim() && t.stops && !(t.stopList || []).length) { delete f2.stopList; delete f2.stopWaits; }
         // An invoiced trip keeps its price and account; time, places and passenger can still change.
         if (t.invoiceId) { for (const k of ['priceOverride', 'customGratPct', 'adjustment', 'waitMin', 'tolls', 'milesOverride', 'accountId', 'waiveExtras']) delete f2[k]; }
+        return f2;
+      };
+      // Transfer <-> By the hour: show the new price before saving, and offer to
+      // charge or refund the difference on a paid card.
+      const sp = $('#te-svcprice', m);
+      let spN = 0, spTimer = null, spCard = true;
+      const svcPreview = () => { clearTimeout(spTimer); spTimer = setTimeout(async () => {
+        const form = $('#te-form', m), my = ++spN;
+        const svc = $('#te-service', m).value, hrs = Number($('#te-hours', m).value) || 0;
+        if (svc === t.service && (svc !== 'hourly' || hrs === t.hours)) { sp.hidden = true; sp.innerHTML = ''; return; }
+        if (svc !== 'hourly' && !$('#te-dropoff', m).value.trim()) { sp.hidden = false; sp.innerHTML = '<p class="small warnbox">Enter the drop-off to see the transfer price.</p>'; return; }
+        try {
+          const r = await api('dispatch.previewTrip', { id, patch: tePatch(form) });
+          if (my !== spN) return;
+          const d = r.diff, same = Math.abs(d) < 0.01;
+          sp.hidden = false;
+          sp.innerHTML = `<div class="panel" style="padding:10px 14px"><div class="spread"><span class="muted">${svc === 'hourly' ? `By the hour, ${esc(hrs)} h` : 'Transfer'}: new price</span><b class="num">${money(r.price.total)}</b></div>
+            <div class="small muted">Now ${money(r.now)}. ${same ? 'Same price.' : d > 0 ? `${money(d)} more.` : `${money(-d)} less.`}</div>
+            ${r.fareCharged && !same ? `<label class="check small" style="margin-top:6px"><input type="checkbox" id="te-settle" ${spCard ? 'checked' : ''}> <span>${d > 0 ? `Charge the ${money(d)} difference to the card on file when I save` : `Refund the ${money(-d)} difference to the card when I save`}</span></label>` : ''}</div>`;
+          const cb = $('#te-settle', sp); if (cb) cb.onchange = () => { spCard = cb.checked; };
+        } catch (err) { if (my === spN) { sp.hidden = false; sp.innerHTML = `<p class="small bad">${esc(err.message)}</p>`; } }
+      }, 350); };
+      $('#te-service', m).addEventListener('change', (e) => {
+        const h = e.target.value === 'hourly';
+        $('#te-hours-box', m).hidden = !h;
+        $('#te-drop-label', m).textContent = h ? 'Drop-off (optional)' : 'Drop-off';
+        if (h && !(Number($('#te-hours', m).value) > 0)) $('#te-hours', m).value = (ui.info && ui.info.rates && ui.info.rates.minHours) || 3;
+      });
+      ['#te-service', '#te-hours', '#te-dropoff', '#te-pickup', '#te-vtype'].forEach((sel) => { const el = $(sel, m); if (el) { el.addEventListener('change', svcPreview); el.addEventListener('input', svcPreview); } });
+      $('#te-form', m).onsubmit = async (e) => {
+        e.preventDefault();
+        const useForce = force; force = false;
+        const f2 = tePatch(e.target);
         await busy($('button[type=submit]', e.target), async () => {
-          try { const r = await api('dispatch.updateTrip', { id, patch: f2, force: useForce }); toast(`${useForce ? 'Force saved' : 'Trip saved'}. Total ${money(r.price.total)}.`); reopen(); } catch (err) { showErr($('#te-err', m), err); }
+          try { const r = await api('dispatch.updateTrip', { id, patch: f2, force: useForce, settleCard: spCard }); toast(`${useForce ? 'Force saved' : 'Trip saved'}. Total ${money(r.price.total)}.`); reopen(); } catch (err) { showErr($('#te-err', m), err); }
         });
       };
       const as = $('#te-assign', m);
