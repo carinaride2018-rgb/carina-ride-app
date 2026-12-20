@@ -4142,6 +4142,57 @@
       out.accounts = db.accounts.filter((x) => x.companyId === cid && hit([x.name, x.contact, x.billingEmail], [x.phone])).slice(0, 6).map((x) => ({ id: x.id, name: x.name }));
       return out;
     });
+    // Customer picker on the office New booking form (Dawit 2026-12-20): pick a
+    // customer and the form fills with everything from their latest ride; the
+    // office then changes the pickup, date, time and flight. Lists customer
+    // records and passengers from past trips that have no customer record.
+    def('dispatch.customerPick', STAFF, false, (ctx, a) => {
+      const cid = ctx.company.id;
+      const q = str(a.q, 80).toLowerCase().trim();
+      const words = q.split(/\s+/).filter(Boolean);
+      const qd = q.replace(/\D/g, '');
+      const digitsOnly = qd.length >= 3 && qd.length === q.replace(/[\s()+.-]/g, '').length;
+      const dig = (p) => String(p || '').replace(/\D/g, '').slice(-10);
+      const trips = db.trips.filter((t) => t.companyId === cid && !t.officeDeleted && !t.farmIn && t.status !== 'cancelled' && t.passengerName)
+        .sort((x, y) => y.pickupAt.localeCompare(x.pickupAt));
+      const users = db.users.filter((u) => u.companyId === cid && u.role === 'customer' && u.active !== false);
+      const people = new Map(); // key -> person
+      const keyOf = (name, phone, email) => (email ? 'e:' + email.toLowerCase() : dig(phone).length >= 7 ? 'p:' + dig(phone) : 'n:' + String(name || '').toLowerCase().trim());
+      for (const u of users) people.set('u:' + u.id, { key: 'u:' + u.id, userId: u.id, name: u.name || '', phone: u.phone || '', email: u.email || '', accountId: u.accountId || '', agent: !!u.agent, trips: [] });
+      const byEmail = new Map(users.filter((u) => u.email).map((u) => [u.email.toLowerCase(), 'u:' + u.id]));
+      for (const t of trips) {
+        let k = t.customerId && people.has('u:' + t.customerId) ? 'u:' + t.customerId : null;
+        // A trip booked for someone else under a customer's login is that passenger's ride.
+        const u = k && people.get(k);
+        if (u && t.passengerName && u.name && t.passengerName.trim().toLowerCase() !== u.name.trim().toLowerCase()) k = null;
+        if (!k && t.passengerEmail && byEmail.has(t.passengerEmail.toLowerCase())) k = byEmail.get(t.passengerEmail.toLowerCase());
+        if (!k) {
+          k = keyOf(t.passengerName, t.passengerPhone, t.passengerEmail);
+          if (!people.has(k)) people.set(k, { key: k, userId: '', name: t.passengerName, phone: t.passengerPhone || '', email: t.passengerEmail || '', accountId: '', agent: false, trips: [] });
+        }
+        people.get(k).trips.push(t);
+      }
+      let list = [...people.values()];
+      if (a.id) list = list.filter((p) => p.userId === a.id || p.key === a.id);
+      else if (q) list = list.filter((p) => {
+        if (digitsOnly) return [p.phone, ...p.trips.map((t) => t.passengerPhone)].some((x) => String(x || '').replace(/\D/g, '').includes(qd));
+        const hay = `${p.name} ${p.email} ${p.phone}`.toLowerCase();
+        return words.every((w) => hay.includes(w));
+      });
+      const lastAt = (p) => (p.trips[0] ? p.trips[0].pickupAt : '');
+      list.sort((x, y) => lastAt(y).localeCompare(lastAt(x)) || x.name.localeCompare(y.name));
+      return list.slice(0, a.id ? 1 : 10).map((p) => {
+        const t = p.trips[0];
+        const last = t ? {
+          ref: t.ref, pickupAt: t.pickupAt, service: t.service === 'hourly' ? 'hourly' : 'transfer', hours: t.hours, pickup: t.pickup || '', dropoff: t.dropoff || '',
+          stopList: (t.stopList || []).slice(), stopWaits: (t.stopWaits || []).slice(), passengers: t.passengers || 1, bags: t.bags || 0, carryOns: t.carryOns || 0,
+          vehicleType: t.vehicleType || '', childSeats: t.childSeats || 0, boosterSeats: t.boosterSeats || 0, meetGreet: !!t.meetGreet, signName: t.signName || '',
+          notes: t.notes || '', prefs: t.prefs || null, accountId: t.accountId || '', poNumber: t.poNumber || '', costCenter: t.costCenter || '', smsOk: t.smsOk !== false,
+          passengerPhone: t.passengerPhone || '', passengerEmail: t.passengerEmail || '',
+        } : null;
+        return { key: p.key, id: p.userId, name: p.name, phone: p.phone || (last && last.passengerPhone) || '', email: p.email || (last && last.passengerEmail) || '', accountId: p.accountId || (last && last.accountId) || '', agent: p.agent, rides: p.trips.length, last };
+      });
+    });
     def('dispatch.quote', STAFF, false, (ctx, a) => {
       const b = a.booking || {};
       const email = str(b.passengerEmail, 120).toLowerCase();
