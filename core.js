@@ -597,7 +597,9 @@
       const price = num(z.prices && z.prices[type], 0);
       if (!(price > 0) || z.off) continue;
       const a = inArea(z, b.pickup), c = inArea(z, b.dropoff);
-      const ok = z.mode === 'within' ? a && c : z.mode === 'any' ? a || c
+      // 'between': one end in this area, the other in downtown Seattle (hotel to cruise pier).
+      const dt = z.mode === 'between' && ((company.rates.flatRates || []).find((y) => y.id === z.other) || DOWNTOWN_SEATTLE);
+      const ok = z.mode === 'between' ? !(a && c) && ((a && inArea(dt, b.dropoff)) || (c && inArea(dt, b.pickup))) : z.mode === 'within' ? a && c : z.mode === 'any' ? a || c
         : (a && atAirport(b.dropoff, z.airport)) || (c && atAirport(b.pickup, z.airport));
       if (ok) return { name: z.name, price: round2(price) };
     }
@@ -883,6 +885,11 @@
         c.rates.piersSeeded = true;
         const dt = (c.rates.flatRates || []).find((z) => z.id === 'flat_downtown');
         if (!(c.rates.flatRates || []).some((z) => z.id === 'flat_piers')) (c.rates.flatRates = c.rates.flatRates || []).push({ id: 'flat_piers', ...clone(CRUISE_PIERS), prices: clone((dt && dt.prices) || { 'Sedan': 110, 'SUV': 145, 'Business Van': 220, 'Sprinter Van': 275, '22 PAX Mini Bus': 475 }) });
+      }
+      // Dawit 2026-12: downtown Seattle hotel to or from Pier 66 / Pier 91 has its own lower flat rate.
+      for (const c of d.companies || []) if (c.rates && !c.rates.hotelPierSeeded && (/^carina[- ]ride/.test(String(c.slug || '')) || /^carina ride\b/i.test(String(c.name || '').trim()))) {
+        c.rates.hotelPierSeeded = true;
+        c.rates.flatRates = [{ id: 'flat_hotel_piers', ...clone(CRUISE_PIERS), name: 'Downtown Seattle to cruise piers', mode: 'between', other: 'flat_downtown', prices: { 'Sedan': 70, 'SUV': 95, 'Business Van': 160, 'Sprinter Van': 190 } }, ...(c.rates.flatRates || [])];
       }
       // Phone agent knowledge, added later: Carina Ride starts with the services from carinaride.com.
       for (const c of d.companies || []) if (c.slug === 'carina-ride' && !(c.phoneAgent && c.phoneAgent.notesSeeded)) {
@@ -7713,10 +7720,11 @@
       }
       if (Array.isArray(r.flatRates)) {
         const had = c.rates.flatRates || [];
-        c.rates.flatRates = r.flatRates.slice(0, 10).map((z) => {
+        c.rates.flatRates = r.flatRates.slice(0, 20).map((z) => {
           const name = str(z && z.name, 60);
           if (!name) fail('Give each flat-rate area a name, for example Downtown Seattle.');
-          const mode = ['airport', 'any', 'within'].includes(z.mode) ? z.mode : 'airport';
+          const was = had.find((y) => y.id === z.id);
+          const mode = ['airport', 'any', 'within'].includes(z.mode) || (z.mode === 'between' && was && was.other) ? z.mode : 'airport';
           const airport = str(z.airport, 4).toUpperCase();
           if (mode === 'airport' && !/^[A-Z]{3}$/.test(airport)) fail(`${name}: enter the 3-letter airport code, for example SEA.`);
           const words = (Array.isArray(z.words) ? z.words : String(z.words || '').split(/[,\n]/)).map((w) => str(w, 40)).filter(Boolean).slice(0, 40);
@@ -7724,7 +7732,7 @@
           const prices = {};
           for (const t of VEHICLE_TYPES) if (z.prices && z.prices[t] != null && String(z.prices[t]).trim() !== '') { const n = num(z.prices[t], NaN); if (!(n >= 0 && n <= 10000)) fail(`${name}: check the price for ${t}.`); if (n > 0) prices[t] = round2(n); }
           const old = had.find((y) => y.id === z.id);
-          return { id: (old && old.id) || id('flat'), name, mode, airport, words, prices, center: old ? old.center || null : null, radiusMi: old ? old.radiusMi || 0 : 0, off: !!z.off };
+          return { id: (old && old.id) || id('flat'), name, mode, airport, words, prices, center: old ? old.center || null : null, radiusMi: old ? old.radiusMi || 0 : 0, ...(old && old.other ? { other: old.other } : {}), off: !!z.off };
         });
         c.rates.flatSeeded = true;
       }
