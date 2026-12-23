@@ -2598,12 +2598,13 @@
       for (const t of db.trips) if (t.companyId === c.id && t.customerId && t.smsOk === true && phoneKey(t.passengerPhone).length === 10) m.set(t.customerId, t.passengerPhone);
       return m;
     }
-    // Riders who belong to a partner, not to this company: contract crews, partner bookings, other companies' trips.
+    // Riders who belong to a partner, not to this company: contract crews and other companies' trips.
+    // Lifts To riders are asked too (Dawit 2026-12-23); only Lifts To's own office address is left out below.
     function partnerRide(c, t) {
       if (t.farmIn || t.affIn || freeRide(c, t.passengerName)) return true;
       const acc = t.accountId && db.accounts.find((x) => x.id === t.accountId), u = t.customerId && findUser(t.customerId);
       const words = [t.passengerName, t.passengerEmail, acc && acc.name, acc && acc.email, u && u.name, u && u.email].filter(Boolean).join(' ').toLowerCase().replace(/[^a-z0-9]+/g, '');
-      return [...(c.freeNames || []), 'lifts to'].some((n) => { const k = String(n).toLowerCase().replace(/[^a-z0-9]+/g, ''); return k && words.includes(k); });
+      return (c.freeNames || []).some((n) => { const k = String(n).toLowerCase().replace(/[^a-z0-9]+/g, ''); return k && words.includes(k); });
     }
     // Customers with a completed ride in the last 30 days, by customer record or by the ride's email.
     function rode30(c) {
@@ -2614,7 +2615,7 @@
         if (t.customerId) ids.add(t.customerId);
         if (t.passengerEmail) emails.add(String(t.passengerEmail).trim().toLowerCase());
       }
-      return (u) => ids.has(u.id) || emails.has(String(u.email || '').trim().toLowerCase());
+      return (u) => !/@lifts\.to$/i.test(String(u.email || '').trim()) && (ids.has(u.id) || emails.has(String(u.email || '').trim().toLowerCase()));
     }
     function mkAudience(c, filter, channel) {
       if (channel === 'sms') {
