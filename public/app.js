@@ -5760,7 +5760,7 @@
         const due = (sn) => sn.sendOn <= today();
         v.innerHTML = `<div class="pagehead"><div class="stack" style="gap:4px"><h1>Marketing</h1>
             <p class="muted">Ready-made emails for each season. You check the text, send a test to yourself, then send it to your customers. Nothing goes out until you press Send.</p></div>
-            <div class="row"><button class="btn" type="button" id="mk-newsms">Write a text</button><button class="btn" type="button" id="mk-review">Ask for Google reviews</button><button class="btn primary" type="button" id="mk-new">Write my own email</button></div></div>
+            <div class="row"><button class="btn" type="button" id="mk-newsms">Write a text</button><button class="btn" type="button" id="mk-review">Ask for Google reviews</button>${d.lifts ? `<button class="btn" type="button" id="mk-lifts">Ask Lifts To riders (${d.lifts})</button>` : ''}<button class="btn primary" type="button" id="mk-new">Write my own email</button></div></div>
           <div class="tiles" style="margin-bottom:16px">
             <div class="tile"><span class="label">Customers with email</span><b>${d.audience.all}</b></div>
             <div class="tile"><span class="label">Booked in the last 12 months</span><b>${d.audience.recent}</b></div>
@@ -5785,6 +5785,7 @@
           ${done.length ? `<div class="tablewrap"><table><thead><tr><th>Campaign</th><th>Subject</th><th>Sent</th><th>Emails</th><th></th></tr></thead><tbody>${done.map((x) => `<tr><td><b>${esc(x.name)}</b>${x.channel === 'sms' ? ' <span class="pill off">Text</span>' : ''}</td><td class="small">${esc(x.channel === 'sms' ? x.body.slice(0, 80) : x.subject)}</td><td class="small">${x.status === 'sending' ? '<span class="pill unpaid">Sending</span>' : esc(fmtDT(x.sentAt || x.createdAt))}</td><td class="num">${x.sent} of ${x.total}</td><td>${x.status === 'sending' ? `<button class="btn sm" type="button" data-stop="${x.id}">Stop</button>` : ''}</td></tr>`).join('')}</tbody></table></div>` : '<div class="panel muted">No campaign sent yet.</div>'}`;
         $('#mk-addr', v).onsubmit = async (e) => { e.preventDefault(); try { await api('marketing.settings', formData(e.target)); toast('Address saved.'); refresh(); } catch (err) { toast(err.message, true); } };
         $('#mk-newsms', v).onclick = () => editor(d, { seasonKey: 'custom', name: 'Text message', channel: 'sms', subject: '', body: 'Hi {first}, ', audience: 'all' });
+        if ($('#mk-lifts', v)) $('#mk-lifts', v).onclick = () => liftsAsk().catch((err) => toast(err.message, true));
         $('#mk-review', v).onclick = () => {
           if (!d.reviewUrl) return toast('Add your Google review link first: Texts & emails, Messages to passengers.', true);
           editor(d, { seasonKey: 'custom', name: 'Google review request', subject: `How was your ride with ${session.company.name}?`, body: `Hi {first},\n\nThank you for riding with {company} this past month.\n\n${/^carina ride/i.test(session.company.name) ? 'We are a small local company, and your' : 'Your'} Google review helps other travelers find us. Could you take a minute to leave one?\n\n${d.reviewUrl}\n\nThank you,\n${session.company.name} Team`, audience: '30d' });
@@ -5821,6 +5822,25 @@
           $('#au-save', m).onclick = (e) => busy(e.currentTarget, async () => { try { await api('dispatch.saveAutomation', { key: r.key, ...formData(f) }); closeModal(); toast('Saved.'); drawAutos(box); } catch (err) { showErr($('#au-err', m), err); } });
           $('#au-test', m).onclick = (e) => busy(e.currentTarget, async () => { try { await api('dispatch.saveAutomation', { key: r.key, ...formData(f) }); const t = await api('dispatch.testAutomation', { key: r.key }); toast(`Test sent to ${t.to}.`); } catch (err) { showErr($('#au-err', m), err); } });
         }; });
+      }
+      // Lifts To riders mostly have a mobile and no email: text them all, or one by one from the office's own WhatsApp.
+      async function liftsAsk() {
+        const L = await api('marketing.lifts', {});
+        if (!L.reviewUrl) return toast('Add your Google review link first: Texts & emails, Messages to passengers.', true);
+        const todo = () => L.riders.filter((x) => !x.asked && !x.noText).length;
+        const m = openModal({ title: 'Ask Lifts To riders for a Google review', wide: true, body: `<div class="stack">
+            <p class="small muted" style="margin:0">Completed Lifts To rides in the last 30 days. Each rider is asked once, by text or by WhatsApp.</p>
+            <div class="note small">${esc((L.riders[0] || {}).text || '')}</div>
+            <div class="stack" style="gap:8px">${L.riders.map((x, i) => `<div class="panel spread" style="gap:8px"><div class="stack" style="gap:2px"><b>${esc(x.name || 'Rider')}</b><span class="small muted">${esc(fmtDate(x.date))} · ${esc(fmtPhone(x.phone))}</span><span class="small faint" data-st="${i}">${x.asked ? `Asked ${esc(fmtDate(x.asked))}` : x.noText ? 'Said no to texts' : ''}</span></div>${x.asked || x.noText ? '' : `<a class="btn sm" data-wa="${i}" target="_blank" rel="noopener" href="https://wa.me/${esc(x.wa)}?text=${encodeURIComponent(x.text)}">WhatsApp</a>`}</div>`).join('')}</div>
+            <div id="la-err"></div></div>`,
+          footer: `<button class="btn primary" type="button" id="la-send" ${todo() ? '' : 'disabled'}>Text ${todo()} riders</button>` });
+        const sb = $('#la-send', m), label = () => { sb.textContent = `Text ${todo()} riders`; sb.disabled = !todo(); };
+        $$('[data-wa]', m).forEach((b) => { b.addEventListener('click', async () => { const x = L.riders[Number(b.dataset.wa)]; try { await api('marketing.liftsAsked', { tripId: x.tripId }); x.asked = new Date().toISOString(); $(`[data-st="${b.dataset.wa}"]`, m).textContent = 'Opened in WhatsApp'; label(); } catch (err) { showErr($('#la-err', m), err); } }); });
+        sb.onclick = () => busy(sb, async () => {
+          const n = todo();
+          if (!confirm(`Text ${n} Lifts To rider${n === 1 ? '' : 's'} now? This cannot be undone.`)) return;
+          try { const r = await api('marketing.liftsText', { expect: n }); closeModal(); toast(`Texting ${r.sent} riders.`); refresh(); } catch (err) { showErr($('#la-err', m), err); }
+        });
       }
       function editor(d, c) {
         let cid = c.id || null;

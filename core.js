@@ -2617,6 +2617,28 @@
       }
       return (u) => !/@lifts\.to$/i.test(String(u.email || '').trim()) && (ids.has(u.id) || emails.has(String(u.email || '').trim().toLowerCase()));
     }
+    // Lifts To riders with a completed ride in the last 30 days, one row per mobile, newest ride first.
+    // Lifts To books them, so most have a mobile and no email (Dawit 2026-12-23).
+    function liftsRiders(c) {
+      const to = now().getTime(), from = to - 30 * 86400e3, rows = new Map(), office = new Set([phoneKey(c.phone)]);
+      const isLifts = (x) => /@lifts\.to$/i.test(String((x && x.email) || '').trim()) || /^lifts ?to\b/i.test(String((x && x.name) || '').trim());
+      for (const a of db.accounts) if (a.companyId === c.id && isLifts(a)) office.add(phoneKey(a.phone));
+      for (const u of db.users) if (u.companyId === c.id && u.role === 'customer' && isLifts(u)) office.add(phoneKey(u.phone));
+      const trips = db.trips.filter((t) => t.companyId === c.id && t.status === 'completed' && !t.farmIn && !t.affIn && new Date(t.pickupAt).getTime() >= from && new Date(t.pickupAt).getTime() <= to)
+        .filter((t) => isLifts(t.accountId && db.accounts.find((x) => x.id === t.accountId)) || isLifts(t.customerId && findUser(t.customerId)) || isLifts({ email: t.passengerEmail, name: t.passengerName }))
+        .sort((x, y) => String(y.pickupAt).localeCompare(String(x.pickupAt)));
+      for (const t of trips) {
+        const key = phoneKey(t.passengerPhone);
+        if (key.length < 10 || office.has(key)) continue;
+        const row = rows.get(key) || { t, key, asked: '', noText: false };
+        if (t.googleAskedAt && t.googleAskedAt > row.asked) row.asked = t.googleAskedAt;
+        if (t.smsOk === false) row.noText = true;
+        rows.set(key, row);
+      }
+      return [...rows.values()].filter((x) => !(db.smsOptOut || {})[x.key]);
+    }
+    const liftsFirst = (t) => { const n = String(t.passengerName || '').trim(); return /^lifts ?to\b/i.test(n) ? 'there' : n.split(/\s+/)[0] || 'there'; };
+    const liftsText = (c, t) => `${c.name}: Hi ${liftsFirst(t)}, thank you for riding with us. We are a small local company, and your Google review helps other travelers find us: ${cmsg(c).reviewUrl}`;
     function mkAudience(c, filter, channel) {
       if (channel === 'sms') {
         const consent = smsConsent(c), seenP = new Set();
@@ -3699,7 +3721,7 @@
       return {
         address: mkAddress(c),
         tags: [...new Set(db.users.filter((u) => u.companyId === c.id && u.role === 'customer').flatMap((u) => u.tags || []))].sort().map((t) => ({ tag: t, count: mkAudience(c, 'tag:' + t).length })),
-        reviewUrl: cmsg(c).reviewUrl || '',
+        reviewUrl: cmsg(c).reviewUrl || '', lifts: liftsRiders(c).length,
         sms: { all: mkAudience(c, 'all', 'sms').length, rode30: mkAudience(c, '30d', 'sms').length, recent: mkAudience(c, '12m', 'sms').length, lapsed: mkAudience(c, 'lapsed', 'sms').length, tags: Object.fromEntries([...new Set(db.users.filter((u) => u.companyId === c.id && u.role === 'customer').flatMap((u) => u.tags || []))].map((t) => [t, mkAudience(c, 'tag:' + t, 'sms').length])), price: textPlan().perText || 0.05 },
         lists: (c.savedLists || []).map((l) => ({ id: l.id, name: l.name, count: mkAudience(c, 'list:' + l.id).length, sms: mkAudience(c, 'list:' + l.id, 'sms').length })),
         audience: { all: mkAudience(c, 'all').length, rode30: mkAudience(c, '30d').length, recent: mkAudience(c, '12m').length, lapsed: mkAudience(c, 'lapsed').length, unsubscribed: db.users.filter((u) => u.companyId === c.id && u.role === 'customer' && u.noMarketing).length },
@@ -3750,6 +3772,33 @@
       if (a.expect != null && Number(a.expect) !== list.length) fail(`The list changed: it is now ${list.length} customers. Check the number and press Send again.`);
       Object.assign(x, { status: 'sending', queue: list.map((u) => u.id), total: list.length, sent: 0, approvedAt: now().toISOString(), by: ctx.user.name });
       return campView(x);
+    });
+    def('marketing.lifts', ['admin'], false, (ctx) => {
+      const c = ctx.company, url = cmsg(c).reviewUrl || '';
+      return { reviewUrl: url, riders: liftsRiders(c).map((x) => ({ tripId: x.t.id, name: x.t.passengerName || '', date: x.t.pickupAt, phone: x.t.passengerPhone, wa: x.key.length === 10 ? '1' + x.key : x.key, asked: x.asked, noText: x.noText, text: url ? liftsText(c, x.t) : '' })) };
+    });
+    // The office presses Send: one text per Lifts To rider who wasn't asked yet, in daytime only.
+    def('marketing.liftsText', ['admin'], true, (ctx, a) => {
+      const c = ctx.company;
+      if (!cmsg(c).reviewUrl) fail('Add your Google review link first: Texts & emails, Messages to passengers.');
+      const h = localParts(now().toISOString(), c.timezone).hour;
+      if (h < 8 || h >= 21) fail('Texts to riders go out from 8 AM to 9 PM only. Try again in the morning.');
+      const list = liftsRiders(c).filter((x) => !x.asked && !x.noText);
+      if (!list.length) fail('No Lifts To riders left to text.');
+      if (Number(a.expect) !== list.length) fail(`The list changed: it is now ${list.length} riders. Check the number and press Send again.`);
+      const at = now().toISOString();
+      for (const x of list) {
+        db.messages.unshift({ id: id('msg'), companyId: c.id, tripId: x.t.id, ref: x.t.ref, at, recipient: x.t.passengerPhone, channel: 'sms', kind: 'review', body: `${liftsText(c, x.t)} Reply STOP to opt out.` });
+        x.t.googleAskedAt = at;
+      }
+      return { sent: list.length };
+    });
+    // Opened in the office's own WhatsApp: only remember that this rider was asked.
+    def('marketing.liftsAsked', ['admin'], true, (ctx, a) => {
+      const x = liftsRiders(ctx.company).find((k) => k.t.id === a.tripId);
+      if (!x) fail('Ride not found.', 404);
+      x.t.googleAskedAt = now().toISOString();
+      return { asked: x.t.googleAskedAt };
     });
     def('marketing.remove', ['admin'], true, (ctx, a) => {
       const x = db.campaigns.find((k) => k.id === a.id && k.companyId === ctx.company.id);
