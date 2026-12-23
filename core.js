@@ -2598,6 +2598,24 @@
       for (const t of db.trips) if (t.companyId === c.id && t.customerId && t.smsOk === true && phoneKey(t.passengerPhone).length === 10) m.set(t.customerId, t.passengerPhone);
       return m;
     }
+    // Riders who belong to a partner, not to this company: contract crews, partner bookings, other companies' trips.
+    function partnerRide(c, t) {
+      if (t.farmIn || t.affIn || freeRide(c, t.passengerName)) return true;
+      const acc = t.accountId && db.accounts.find((x) => x.id === t.accountId), u = t.customerId && findUser(t.customerId);
+      const words = [t.passengerName, t.passengerEmail, acc && acc.name, acc && acc.email, u && u.name, u && u.email].filter(Boolean).join(' ').toLowerCase().replace(/[^a-z0-9]+/g, '');
+      return [...(c.freeNames || []), 'lifts to'].some((n) => { const k = String(n).toLowerCase().replace(/[^a-z0-9]+/g, ''); return k && words.includes(k); });
+    }
+    // Customers with a completed ride in the last 30 days, by customer record or by the ride's email.
+    function rode30(c) {
+      const to = now().getTime(), from = to - 30 * 86400e3, ids = new Set(), emails = new Set();
+      for (const t of db.trips) {
+        const at = new Date(t.pickupAt).getTime();
+        if (t.companyId !== c.id || t.status !== 'completed' || at < from || at > to || partnerRide(c, t)) continue;
+        if (t.customerId) ids.add(t.customerId);
+        if (t.passengerEmail) emails.add(String(t.passengerEmail).trim().toLowerCase());
+      }
+      return (u) => ids.has(u.id) || emails.has(String(u.email || '').trim().toLowerCase());
+    }
     function mkAudience(c, filter, channel) {
       if (channel === 'sms') {
         const consent = smsConsent(c), seenP = new Set();
@@ -2607,6 +2625,7 @@
       const recent = new Set(db.trips.filter((t) => t.companyId === c.id && t.customerId && t.status !== 'cancelled' && new Date(t.pickupAt).getTime() >= cut).map((t) => t.customerId));
       const seen = new Set();
       const lapsed = filter === 'lapsed' ? lapsedIds(c) : null;
+      const rode = filter === '30d' ? rode30(c) : null;
       const tag = /^tag:/.test(filter || '') ? String(filter).slice(4).toLowerCase() : '';
       const list = /^list:/.test(filter || '') ? (c.savedLists || []).find((x) => x.id === String(filter).slice(5)) : null;
       const inList = list ? listMatcher(c, list) : null;
@@ -2614,6 +2633,7 @@
         if (u.companyId !== c.id || u.role !== 'customer' || u.agent || u.active === false || u.noMarketing) return false;
         const e = String(u.email || '').toLowerCase();
         if (channel !== 'any' && (!emailOk(e) || /\.demo$|@example\./.test(e) && !db.sample || seen.has(e))) return false;
+        if (rode && !rode(u)) return false;
         if (filter === '12m' && !recent.has(u.id)) return false;
         if (filter === 'lapsed' && !lapsed.has(u.id)) return false;
         if (tag && !(u.tags || []).some((x) => x.toLowerCase() === tag)) return false;
@@ -3678,9 +3698,10 @@
       return {
         address: mkAddress(c),
         tags: [...new Set(db.users.filter((u) => u.companyId === c.id && u.role === 'customer').flatMap((u) => u.tags || []))].sort().map((t) => ({ tag: t, count: mkAudience(c, 'tag:' + t).length })),
-        sms: { all: mkAudience(c, 'all', 'sms').length, recent: mkAudience(c, '12m', 'sms').length, lapsed: mkAudience(c, 'lapsed', 'sms').length, tags: Object.fromEntries([...new Set(db.users.filter((u) => u.companyId === c.id && u.role === 'customer').flatMap((u) => u.tags || []))].map((t) => [t, mkAudience(c, 'tag:' + t, 'sms').length])), price: textPlan().perText || 0.05 },
+        reviewUrl: cmsg(c).reviewUrl || '',
+        sms: { all: mkAudience(c, 'all', 'sms').length, rode30: mkAudience(c, '30d', 'sms').length, recent: mkAudience(c, '12m', 'sms').length, lapsed: mkAudience(c, 'lapsed', 'sms').length, tags: Object.fromEntries([...new Set(db.users.filter((u) => u.companyId === c.id && u.role === 'customer').flatMap((u) => u.tags || []))].map((t) => [t, mkAudience(c, 'tag:' + t, 'sms').length])), price: textPlan().perText || 0.05 },
         lists: (c.savedLists || []).map((l) => ({ id: l.id, name: l.name, count: mkAudience(c, 'list:' + l.id).length, sms: mkAudience(c, 'list:' + l.id, 'sms').length })),
-        audience: { all: mkAudience(c, 'all').length, recent: mkAudience(c, '12m').length, lapsed: mkAudience(c, 'lapsed').length, unsubscribed: db.users.filter((u) => u.companyId === c.id && u.role === 'customer' && u.noMarketing).length },
+        audience: { all: mkAudience(c, 'all').length, rode30: mkAudience(c, '30d').length, recent: mkAudience(c, '12m').length, lapsed: mkAudience(c, 'lapsed').length, unsubscribed: db.users.filter((u) => u.companyId === c.id && u.role === 'customer' && u.noMarketing).length },
         seasons: SEASONS.map((sn) => { const last = mine.filter((x) => x.seasonKey === sn.key && x.status !== 'draft').sort((a, b) => String(b.sentAt || b.createdAt).localeCompare(String(a.sentAt || a.createdAt)))[0]; return { key: sn.key, name: sn.name, subject: sn.subject, body: sn.body, ...seasonNext(sn), lastSent: last ? (last.sentAt || last.createdAt) : null }; }).sort((a, b) => a.sendOn.localeCompare(b.sendOn)),
         campaigns: mine.slice().sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt))).map(campView),
       };
@@ -3696,7 +3717,7 @@
       const subject = channel === 'sms' ? str(a.subject || a.name || 'Text message', 120) : str(a.subject, 120).replace(/\s+/g, ' '), body = String(a.body == null ? '' : a.body).replace(/\r/g, '').trim().slice(0, channel === 'sms' ? 300 : 4000);
       if (channel === 'email' && subject.length < 4) fail('Enter the email subject.');
       if (body.length < (channel === 'sms' ? 10 : 20)) fail(channel === 'sms' ? 'Write the text.' : 'Write the email text.');
-      const audience = ['12m', 'lapsed'].includes(a.audience) ? a.audience : /^tag:.{1,24}$/.test(a.audience || '') ? str(a.audience, 28) : /^list:/.test(a.audience || '') && (ctx.company.savedLists || []).some((l) => 'list:' + l.id === a.audience) ? a.audience : 'all';
+      const audience = ['30d', '12m', 'lapsed'].includes(a.audience) ? a.audience : /^tag:.{1,24}$/.test(a.audience || '') ? str(a.audience, 28) : /^list:/.test(a.audience || '') && (ctx.company.savedLists || []).some((l) => 'list:' + l.id === a.audience) ? a.audience : 'all';
       let x = a.id ? db.campaigns.find((k) => k.id === a.id && k.companyId === ctx.company.id) : null;
       if (a.id && !x) fail('Campaign not found.', 404);
       if (x && x.status !== 'draft') fail('This campaign was already sent. Start a new one.');

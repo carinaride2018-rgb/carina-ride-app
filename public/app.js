@@ -5760,7 +5760,7 @@
         const due = (sn) => sn.sendOn <= today();
         v.innerHTML = `<div class="pagehead"><div class="stack" style="gap:4px"><h1>Marketing</h1>
             <p class="muted">Ready-made emails for each season. You check the text, send a test to yourself, then send it to your customers. Nothing goes out until you press Send.</p></div>
-            <div class="row"><button class="btn" type="button" id="mk-newsms">Write a text</button><button class="btn primary" type="button" id="mk-new">Write my own email</button></div></div>
+            <div class="row"><button class="btn" type="button" id="mk-newsms">Write a text</button><button class="btn" type="button" id="mk-review">Ask for Google reviews</button><button class="btn primary" type="button" id="mk-new">Write my own email</button></div></div>
           <div class="tiles" style="margin-bottom:16px">
             <div class="tile"><span class="label">Customers with email</span><b>${d.audience.all}</b></div>
             <div class="tile"><span class="label">Booked in the last 12 months</span><b>${d.audience.recent}</b></div>
@@ -5785,6 +5785,10 @@
           ${done.length ? `<div class="tablewrap"><table><thead><tr><th>Campaign</th><th>Subject</th><th>Sent</th><th>Emails</th><th></th></tr></thead><tbody>${done.map((x) => `<tr><td><b>${esc(x.name)}</b>${x.channel === 'sms' ? ' <span class="pill off">Text</span>' : ''}</td><td class="small">${esc(x.channel === 'sms' ? x.body.slice(0, 80) : x.subject)}</td><td class="small">${x.status === 'sending' ? '<span class="pill unpaid">Sending</span>' : esc(fmtDT(x.sentAt || x.createdAt))}</td><td class="num">${x.sent} of ${x.total}</td><td>${x.status === 'sending' ? `<button class="btn sm" type="button" data-stop="${x.id}">Stop</button>` : ''}</td></tr>`).join('')}</tbody></table></div>` : '<div class="panel muted">No campaign sent yet.</div>'}`;
         $('#mk-addr', v).onsubmit = async (e) => { e.preventDefault(); try { await api('marketing.settings', formData(e.target)); toast('Address saved.'); refresh(); } catch (err) { toast(err.message, true); } };
         $('#mk-newsms', v).onclick = () => editor(d, { seasonKey: 'custom', name: 'Text message', channel: 'sms', subject: '', body: 'Hi {first}, ', audience: 'all' });
+        $('#mk-review', v).onclick = () => {
+          if (!d.reviewUrl) return toast('Add your Google review link first: Texts & emails, Messages to passengers.', true);
+          editor(d, { seasonKey: 'custom', name: 'Google review request', subject: `How was your ride with ${session.company.name}?`, body: `Hi {first},\n\nThank you for riding with {company} this past month.\n\n${/^carina ride/i.test(session.company.name) ? 'We are a small local company, and your' : 'Your'} Google review helps other travelers find us. Could you take a minute to leave one?\n\n${d.reviewUrl}\n\nThank you,\n${session.company.name} Team`, audience: '30d' });
+        };
         $('#mk-new', v).onclick = () => editor(d, { seasonKey: 'custom', name: 'Custom email', subject: '', body: `Hi {first},\n\n\n\n${session.company.name}`, audience: 'all' });
         $$('[data-season]', v).forEach((b) => { b.onclick = () => { const sn = d.seasons.find((k) => k.key === b.dataset.season); editor(d, { seasonKey: sn.key, name: sn.name, subject: sn.subject, body: sn.body, audience: 'all' }); }; });
         $$('[data-edit]', v).forEach((b) => { b.onclick = () => editor(d, d.campaigns.find((k) => k.id === b.dataset.edit)); });
@@ -5823,8 +5827,8 @@
         const sms = c.channel === 'sms';
         const S = d.sms || { all: 0, recent: 0, lapsed: 0, tags: {}, price: 0.05 };
         const aud = sms
-          ? [['all', `All customers who agreed to texts (${S.all})`], ['12m', `Agreed to texts and booked in the last 12 months (${S.recent})`], ['lapsed', `Agreed to texts, not booked in 90 days (${S.lapsed})`], ...(d.tags || []).map((t) => ['tag:' + t.tag, `Tagged ${t.tag}, agreed to texts (${S.tags[t.tag] || 0})`]), ...(d.lists || []).map((l) => ['list:' + l.id, `List ${l.name}, agreed to texts (${l.sms})`])]
-          : [['all', `All customers with an email (${d.audience.all})`], ['12m', `Customers who booked in the last 12 months (${d.audience.recent})`], ['lapsed', `Customers not booked in 90 days (${d.audience.lapsed})`], ...(d.tags || []).map((t) => ['tag:' + t.tag, `Customers tagged ${t.tag} (${t.count})`]), ...(d.lists || []).map((l) => ['list:' + l.id, `List ${l.name} (${l.count})`])];
+          ? [['all', `All customers who agreed to texts (${S.all})`], ['30d', `Agreed to texts and rode in the last 30 days (${S.rode30 || 0})`], ['12m', `Agreed to texts and booked in the last 12 months (${S.recent})`], ['lapsed', `Agreed to texts, not booked in 90 days (${S.lapsed})`], ...(d.tags || []).map((t) => ['tag:' + t.tag, `Tagged ${t.tag}, agreed to texts (${S.tags[t.tag] || 0})`]), ...(d.lists || []).map((l) => ['list:' + l.id, `List ${l.name}, agreed to texts (${l.sms})`])]
+          : [['all', `All customers with an email (${d.audience.all})`], ['30d', `Rode in the last 30 days (${d.audience.rode30})`], ['12m', `Customers who booked in the last 12 months (${d.audience.recent})`], ['lapsed', `Customers not booked in 90 days (${d.audience.lapsed})`], ...(d.tags || []).map((t) => ['tag:' + t.tag, `Customers tagged ${t.tag} (${t.count})`]), ...(d.lists || []).map((l) => ['list:' + l.id, `List ${l.name} (${l.count})`])];
         const m = openModal({ title: sms ? (c.name || 'Text message') : c.name, wide: true, body: `<form id="mk-form" class="stack" novalidate>
             <input type="hidden" name="channel" value="${sms ? 'sms' : 'email'}">
             ${sms ? `<div class="note small">Texts go only to customers who ticked the text messages box when they booked, and never to anyone who texted STOP. "${esc(session.company.name)}:" goes at the start and "Reply STOP to opt out." at the end. Each text costs $${Number(S.price).toFixed(2)}.</div>
