@@ -1457,7 +1457,7 @@
         ...clone(t),
         card: pubCard(t.card),
         pay: payView(t),
-        extraInvoices: db.clientInvoices.filter((x) => x.extra && x.extraTripId === t.id && x.status !== 'void').map((x) => ({ id: x.id, number: x.number, total: x.total, status: x.status })),
+        extraInvoices: db.clientInvoices.filter((x) => x.extra && x.extraTripId === t.id && x.status !== 'void').map((x) => ({ id: x.id, number: x.number, total: x.total, status: x.status, what: upFirst(extraWhat(x)) })),
         live: liveOf(t),
         invoice: t.invoiceId ? (() => { const inv = db.clientInvoices.find((x) => x.id === t.invoiceId); return inv ? { id: inv.id, number: inv.number, status: inv.status, sentAt: inv.sentAt || null, sentTo: inv.sentTo || '' } : null; })() : null,
         account: t.accountId ? (() => { const a = db.accounts.find((x) => x.id === t.accountId); const inv = t.invoiceId && db.clientInvoices.find((x) => x.id === t.invoiceId); return a ? { id: a.id, name: a.name, invoice: inv ? { id: inv.id, number: inv.number, status: inv.status, sentAt: inv.sentAt || null, sentTo: inv.sentTo || '' } : null } : null; })() : null,
@@ -7074,7 +7074,7 @@
       const rides = inv.extra ? inv.lines.map((l) => `${l.route}: $${money(l.amount)}`) : inv.lines.map((l) => `${l.ref}: ${fmtLocal(l.date, c, true)}, ${l.passenger ? `${l.passenger}, ` : ''}${l.route}${l.po ? `, PO ${l.po}` : ''}: $${money(l.amount)}`);
       const pay = acc && acc.directDeposit ? (inv.status === 'open' ? ['', 'Payment: direct deposit.'] : []) : inv.status === 'open' && cardsOn(c) ? ['', inv.group ? PAY_WARNING : 'Pay this invoice online.', `Payment link: ${invPayUrl(c, inv)}`] : [];
       db.messages.unshift({ id: id('msg'), companyId: c.id, tripId: null, ref: inv.number, at: now().toISOString(), recipient: to, channel: 'email', kind: 'invoice',
-        body: [`${c.name}:`, ...(reminder ? [`Reminder: this invoice is not paid yet. ${reminder}`, ''] : []), `Bill to: ${who}`, ...(inv.extra ? ['', 'These are extra charges for your completed ride. They are separate from the fare you booked.', `Ride: ${inv.lines[0].ref}, ${fmtLocal(inv.lines[0].date, c, true)}`, ...(inv.note ? [`Note: ${inv.note}`] : []), ''] : [`Rides: ${inv.lines.length}`]), `Total: $${money(inv.total)}`, inv.status === 'paid' ? 'Status: Paid' : `Due: ${due}`, '', ...rides, ...pay, '', `${c.phone ? `Questions? Call ${c.phone}.` : ''}`, `Sincerely, ${c.name} Team`].join('\n').replace(/\n{3,}/g, '\n\n') });
+        body: [`${c.name}:`, ...(reminder ? [`Reminder: this invoice is not paid yet. ${reminder}`, ''] : []), `Bill to: ${who}`, ...(inv.extra ? ['', `This invoice is for ${extraWhat(inv)} on your completed ride. It is separate from the fare you booked.`, `Ride: ${inv.lines[0].ref}, ${fmtLocal(inv.lines[0].date, c, true)}`, ...(inv.note ? [`Note: ${inv.note}`] : []), ''] : [`Rides: ${inv.lines.length}`]), `Total: $${money(inv.total)}`, inv.status === 'paid' ? 'Status: Paid' : `Due: ${due}`, '', ...rides, ...pay, '', `${c.phone ? `Questions? Call ${c.phone}.` : ''}`, `Sincerely, ${c.name} Team`].join('\n').replace(/\n{3,}/g, '\n\n') });
       inv.sentTo = to; inv.sentAt = now().toISOString();
       return true;
     }
@@ -7082,7 +7082,7 @@
     function invoicePaid(inv, method, extra) {
       Object.assign(inv, { status: 'paid', paidAt: now().toISOString(), paidMethod: method, ...(extra || {}) });
       const xt = inv.extra && db.trips.find((x) => x.id === inv.extraTripId);
-      if (xt) log(xt, 'invoice', inv.paidBy || 'Office', `Extra charges paid: invoice ${inv.number}, $${money(inv.total)}`);
+      if (xt) log(xt, 'invoice', inv.paidBy || 'Office', `${upFirst(extraWhat(inv))} paid: invoice ${inv.number}, $${money(inv.total)}`);
       for (const t of db.trips.filter((x) => x.invoiceId === inv.id)) {
         t.payment = { ...t.payment, status: 'paid', method: 'invoice', paidAt: inv.paidAt };
         log(t, 'paid', inv.paidBy || 'Office', `Paid on invoice ${inv.number}${method ? ` (${method})` : ''}`);
@@ -7096,7 +7096,7 @@
       const acc = db.accounts.find((x) => x.id === inv.accountId);
       const who = (inv.billTo && inv.billTo.name) || (acc && acc.name) || 'A customer';
       const first = db.trips.find((t) => (inv.extra ? t.id === inv.extraTripId : t.invoiceId === inv.id));
-      const lines = [`${who} paid invoice ${inv.number}.`, '', `Amount: $${money(inv.total)}`, `Paid with: ${inv.paidBy || 'Card'}`, `Paid on: ${fmtLocal(inv.paidAt, c, true)}`, '', inv.extra ? `Extra charges for ride ${inv.lines[0].ref}:` : 'Rides on this invoice:',
+      const lines = [`${who} paid invoice ${inv.number}.`, '', `Amount: $${money(inv.total)}`, `Paid with: ${inv.paidBy || 'Card'}`, `Paid on: ${fmtLocal(inv.paidAt, c, true)}`, '', inv.extra ? `${upFirst(extraWhat(inv))} for ride ${inv.lines[0].ref}:` : 'Rides on this invoice:',
         ...inv.lines.map((l) => (inv.extra ? `${l.route}: $${money(l.amount)}` : `${l.ref}: ${fmtLocal(l.date, c, true)}, ${l.passenger}: $${money(l.amount)}`))];
       db.messages.unshift({ id: id('msg'), companyId: c.id, ...(first ? { tripId: first.id, ref: first.ref } : {}), at: now().toISOString(), recipient: office, channel: 'email', subject: `Paid: invoice ${inv.number}, $${money(inv.total)}, ${who}`, body: lines.join('\n'), kind: 'office_paid' });
     }
@@ -7174,11 +7174,14 @@
       if (a.send !== false) sendInvoice(c, null, inv);
       return invView(inv);
     });
-    // Extra charges after a finished ride (Dawit 2026-12-23): a separate invoice for
+    // What an extra invoice is for, in words: extra charges, gratuity, or both.
+    const extraWhat = (inv) => { const tip = (l) => /\b(gratuity|tip)\b/i.test(l.route), n = inv.lines.filter(tip).length; return !n ? 'extra charges' : n === inv.lines.length ? 'gratuity' : 'extra charges and gratuity'; };
+    const upFirst = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+    // Extra charges and gratuity after a finished ride (Dawit 2026-12-23): a separate invoice for
     // the extras only. The ride's own price, payment and saved card are not touched.
     def('dispatch.extraInvoice', STAFF, true, (ctx, a) => {
       const c = ctx.company, t = ownTrip(ctx, a.id);
-      if (t.status !== 'completed') fail('You can invoice extra charges after the ride is completed.');
+      if (t.status !== 'completed') fail('You can invoice extra charges and gratuity after the ride is completed.');
       if (t.farmIn || t.affIn) fail('This ride belongs to a partner company. Settle extra charges with them.');
       const items = (Array.isArray(a.items) ? a.items : []).slice(0, 10).map((x) => ({ what: str(x && x.what, 120).trim(), raw: String((x && x.amount) == null ? '' : x.amount).trim() })).filter((x) => x.what || x.raw);
       if (!items.length) fail('Add at least one charge.');
@@ -7202,14 +7205,14 @@
       db.clientInvoices.push(inv);
       const acc = inv.accountId && db.accounts.find((x) => x.id === inv.accountId);
       sendInvoice(c, acc || null, inv);
-      log(t, 'invoice', ctx.user.name, `Extra charges $${money(inv.total)} on invoice ${inv.number}, sent to ${email}`);
+      log(t, 'invoice', ctx.user.name, `${upFirst(extraWhat(inv))} $${money(inv.total)} on invoice ${inv.number}, sent to ${email}`);
       return invView(inv);
     });
     // The customer's pay page for an invoice.
     const invByPayToken = (tok) => { const inv = str(tok, 40) && db.clientInvoices.find((x) => x.payToken === str(tok, 40)); if (!inv || inv.status === 'void') fail('This invoice link is not valid.', 404); return inv; };
     const invPayPage = (inv) => {
       const c = findCompany(inv.companyId), acc = inv.accountId && db.accounts.find((x) => x.id === inv.accountId);
-      return { company: pubCompany(c), invoice: { extra: !!inv.extra, note: inv.note || '', number: inv.number, status: inv.status, total: inv.total, issuedAt: inv.issuedAt, dueAt: inv.dueAt, terms: inv.terms, paidAt: inv.paidAt, billTo: (inv.billTo && inv.billTo.name) || (acc && acc.name) || '',
+      return { company: pubCompany(c), invoice: { extra: !!inv.extra, what: inv.extra ? extraWhat(inv) : '', note: inv.note || '', number: inv.number, status: inv.status, total: inv.total, issuedAt: inv.issuedAt, dueAt: inv.dueAt, terms: inv.terms, paidAt: inv.paidAt, billTo: (inv.billTo && inv.billTo.name) || (acc && acc.name) || '',
         lines: inv.lines.map((l) => ({ ref: l.ref, date: fmtLocal(l.date, c, true), passenger: l.passenger, route: l.route, vehicle: l.vehicle, amount: l.amount })) }, canPay: inv.status === 'open' && cardsOn(c) };
     };
     def('public.invoicePay', 'public', false, (ctx, a) => invPayPage(invByPayToken(a.token)));

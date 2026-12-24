@@ -1557,7 +1557,7 @@
         ${d.company.logo ? `<img src="${esc(d.company.logo)}" alt="${esc(d.company.name)}" style="max-width:180px;max-height:90px;object-fit:contain">` : ''}
         <div><h1 style="font-size:24px">Invoice ${esc(i.number)}</h1><p class="muted small">${esc(d.company.name)}${i.billTo ? ` · for ${esc(i.billTo)}` : ''}</p></div>
         ${msg ? `<div class="note ok">${esc(msg)}</div>` : ''}
-        ${i.extra ? `<p class="small" style="margin:0">These are extra charges for your completed ride. They are separate from the fare you booked.${i.note ? ` ${esc(i.note)}` : ''}</p>` : ''}
+        ${i.extra ? `<p class="small" style="margin:0">This invoice is for ${esc(i.what || 'extra charges')} on your completed ride. It is separate from the fare you booked.${i.note ? ` ${esc(i.note)}` : ''}</p>` : ''}
         ${i.status === 'paid' && i.extra ? '<div class="note ok"><b>Paid. Thank you.</b></div>' : i.status === 'paid' ? `<div class="note ok"><b>Paid. Thank you.</b> All ${i.lines.length} reservation${i.lines.length === 1 ? ' is' : 's are'} paid.</div>` : ''}
         <div class="panel stack" style="gap:0">${i.lines.map((l) => `<div class="spread" style="padding:10px 0;border-bottom:1px solid var(--line);gap:12px;align-items:flex-start"><div><b class="mono">${esc(l.ref)}</b> <span class="small muted">${esc(l.date)}</span><div class="small">${esc(l.route)}</div><div class="small faint">${esc(l.passenger)} · ${esc(l.vehicle)}</div></div><b class="num nowrap">${money(l.amount)}</b></div>`).join('')}
           <div class="spread" style="padding:12px 0 0"><b>Total</b><b class="num" style="font-size:20px">${money(i.total)}</b></div></div>
@@ -4843,8 +4843,8 @@
               <button class="btn sm" type="button" id="te-sheet">Print trip sheet</button>
               ${t.status !== 'cancelled' ? '<button class="btn sm" type="button" id="te-confirm">Resend confirmation</button>' : ''}
               ${t.status === 'completed' || t.payment.status === 'paid' ? '<button class="btn sm" type="button" id="te-receipt">Receipt</button>' : ''}
-              ${t.status === 'completed' && !t.farmIn && !t.affIn ? '<button class="btn sm" type="button" id="te-extra">Invoice extra charges</button>' : ''}
-              ${(t.extraInvoices || []).map((x) => `<div class="spread small"><span>Extra charges <button type="button" class="linkbtn" data-xinv="${esc(x.id)}">${esc(x.number)}</button></span><span class="num">${money(x.total)} · ${x.status === 'paid' ? 'Paid' : 'Not paid'}</span></div>`).join('')}
+              ${t.status === 'completed' && !t.farmIn && !t.affIn ? '<button class="btn sm" type="button" id="te-extra">Invoice extra charges / gratuity</button>' : ''}
+              ${(t.extraInvoices || []).map((x) => `<div class="spread small"><span>${esc(x.what)} <button type="button" class="linkbtn" data-xinv="${esc(x.id)}">${esc(x.number)}</button></span><span class="num">${money(x.total)} · ${x.status === 'paid' ? 'Paid' : 'Not paid'}</span></div>`).join('')}
               ${t.driver && t.driver.phone && t.driverId ? '<div class="grid2"><button class="btn sm" type="button" id="te-calldrv">Call driver</button><button class="btn sm" type="button" id="te-textdrv">Text driver</button></div>' : ''}
               ${t.passengerPhone ? '<div class="grid2"><button class="btn sm" type="button" id="te-callpax">Call passenger</button><button class="btn sm" type="button" id="te-text">Text passenger</button></div>' : ''}
               ${(t.chat || []).length ? '<button class="btn sm" type="button" id="te-chat">Passenger and driver messages (' + t.chat.length + ')</button>' : ''}
@@ -6713,12 +6713,12 @@
     }
     // Extra charges after a completed ride: a separate invoice with a pay link.
     function extraInvoiceModal(t, done) {
-      const rowHtml = () => `<div class="row" data-xrow style="gap:8px;flex-wrap:nowrap"><input class="input grow" data-xw list="xi-kinds" maxlength="120" placeholder="Extra stop" aria-label="What the charge is for" style="min-width:0"><input class="input num" data-xa type="number" min="0.01" max="5000" step="0.01" inputmode="decimal" placeholder="$0.00" aria-label="Amount" style="width:110px"></div>`;
-      const m = openModal({ title: `Extra charges for ${t.ref}`, onClose: done, body: `<form class="stack" id="xi" novalidate>
-          <p class="small muted" style="margin:0">${esc(t.passengerName || 'Passenger')} · ${esc(fmtDT(t.pickupAt))}. This makes a separate invoice for the extras only. The ride's price does not change, and the saved card is not charged.</p>
-          <datalist id="xi-kinds">${['Extra stop', 'Extra waiting time', 'Extra hour', 'Change of destination', 'Extra miles', 'Parking', 'Tolls', 'Cleaning', 'Car seat'].map((x) => `<option value="${x}"></option>`).join('')}</datalist>
+      const rowHtml = () => `<div class="row" data-xrow style="gap:8px;flex-wrap:nowrap"><input class="input grow" data-xw list="xi-kinds" maxlength="120" placeholder="Extra stop or gratuity" aria-label="What the charge is for" style="min-width:0"><input class="input num" data-xa type="number" min="0.01" max="5000" step="0.01" inputmode="decimal" placeholder="$0.00" aria-label="Amount" style="width:110px"></div>`;
+      const m = openModal({ title: `Extra charges / gratuity for ${t.ref}`, onClose: done, body: `<form class="stack" id="xi" novalidate>
+          <p class="small muted" style="margin:0">${esc(t.passengerName || 'Passenger')} · ${esc(fmtDT(t.pickupAt))}. This makes a separate invoice for extra charges, gratuity or both. The ride's price does not change, and the saved card is not charged.</p>
+          <datalist id="xi-kinds">${['Gratuity', 'Extra stop', 'Extra waiting time', 'Extra hour', 'Change of destination', 'Extra miles', 'Parking', 'Tolls', 'Cleaning', 'Car seat'].map((x) => `<option value="${x}"></option>`).join('')}</datalist>
           <div class="field"><span>What are you charging for?</span><div class="stack" id="xi-rows" style="gap:8px">${rowHtml()}</div></div>
-          <div class="spread"><button class="linkbtn small" type="button" id="xi-add">Add another charge</button><b class="num" id="xi-total">${money(0)}</b></div>
+          <div class="spread"><span class="row" style="gap:14px"><button class="linkbtn small" type="button" id="xi-add">Add another charge</button><button class="linkbtn small" type="button" id="xi-tip">Add gratuity</button></span><b class="num" id="xi-total">${money(0)}</b></div>
           <div class="grid2"><label class="field"><span>Bill to</span><input name="name" maxlength="80" value="${esc((t.account && t.account.name) || t.passengerName || '')}"></label>
             <label class="field"><span>Email</span><input name="email" type="email" value="${esc(t.passengerEmail || '')}" placeholder="name@example.com"></label></div>
           <label class="field"><span>Note to the customer <span class="faint">(optional)</span></span><input name="note" maxlength="300" placeholder="As you requested: one extra stop on the way."></label>
@@ -6729,6 +6729,13 @@
       $('#xi', m).addEventListener('input', () => { $('#xi-total', m).textContent = money(total()); });
       $('#xi', m).onsubmit = (e) => { e.preventDefault(); $('#xi-send', m).click(); };
       $('#xi-add', m).onclick = () => { if ($$('[data-xrow]', m).length >= 10) return; $('#xi-rows', m).insertAdjacentHTML('beforeend', rowHtml()); const w = $$('[data-xw]', m); w[w.length - 1].focus(); };
+      // Gratuity goes in the first empty row, or in a new one.
+      $('#xi-tip', m).onclick = () => {
+        const rows = () => $$('[data-xrow]', m);
+        let r = rows().find((x) => !$('[data-xw]', x).value.trim() && !$('[data-xa]', x).value);
+        if (!r) { if (rows().length >= 10) return; $('#xi-rows', m).insertAdjacentHTML('beforeend', rowHtml()); r = rows().pop(); }
+        $('[data-xw]', r).value = 'Gratuity'; $('[data-xa]', r).focus();
+      };
       $('[data-close]', m).onclick = closeModal;
       $('#xi-send', m).onclick = (e) => busy(e.currentTarget, async () => {
         try { const f = formData($('#xi', m)); const inv = await api('dispatch.extraInvoice', { id: t.id, items: items(), name: f.name, email: f.email, note: f.note }); toast(`${inv.number} for ${money(inv.total)} sent to ${inv.sentTo}.`); m._onClose = null; closeModal(); invoiceModal(inv.id, done); }
@@ -6749,7 +6756,7 @@
           <div class="tablewrap"><table><thead><tr><th>Date</th><th>Ref</th><th>Passenger</th><th>Trip</th><th>PO</th><th>Cost center</th><th class="r">Amount</th></tr></thead><tbody>
             ${i.lines.map((l) => `<tr><td class="small">${esc(fmtDate(l.date))}</td><td class="mono small">${esc(l.ref)}</td><td>${esc(l.passenger)}</td><td class="small">${esc(l.route)} · ${esc(l.vehicle)}</td><td class="small mono">${esc(l.po)}</td><td class="small">${esc(l.costCenter)}</td><td class="r num">${money(l.amount)}</td></tr>`).join('')}
             <tr><td colspan="6" class="r"><b>Total due</b></td><td class="r num"><b>${money(i.total)}</b></td></tr></tbody></table></div>
-          <p class="small faint">${i.extra ? `Extra charges for a completed ride, separate from the fare.${i.note ? ` ${esc(i.note)}` : ''}` : "Amounts include gratuity and any discounts shown on each trip's receipt."}</p></div>
+          <p class="small faint">${i.extra ? `For extra charges or gratuity on a completed ride, separate from the fare.${i.note ? ` ${esc(i.note)}` : ''}` : "Amounts include gratuity and any discounts shown on each trip's receipt."}</p></div>
           ${i.status !== 'void' ? `<div class="row" style="margin-top:12px"><input class="input" type="email" id="inv-to" style="flex:1;min-width:200px" placeholder="Email" value="${esc(i.sentTo || (i.billTo && i.billTo.email) || a.billingEmail || '')}"><button class="btn" type="button" data-ia="send">${i.sentAt ? 'Resend invoice' : 'Send invoice'}</button></div>` : ''}
           ${i.charge && i.charge.status === 'failed' && i.status === 'open' ? `<div class="note warn">Charging the card ending ${esc(i.charge.last4)} failed: ${esc(i.charge.error)}.</div>` : ''}${i.charge && i.charge.status === 'pending' ? `<div class="note">Charging the card ending ${esc(i.charge.last4)}…</div>` : ''}${i.charge && i.charge.status === 'paid' ? `<p class="small muted">Paid with the backup card ending ${esc(i.charge.last4)} (${esc(fmtDate(i.charge.at))}, ${esc(i.charge.by)}).</p>` : ''}`,
         footer: `${i.payUrl ? '<button class="btn" type="button" id="inv-copy">Copy pay link</button>' : ''}<button class="btn" type="button" id="inv-print-btn">Print or save PDF</button>
