@@ -21,12 +21,13 @@
   // passes its website's words as lr_* in the frame address.
   function visitSrc() {
     try {
-      const old = tabStore.get('lr-src'); if (old) return JSON.parse(old);
-      const q = new URLSearchParams(location.search), embed = document.documentElement.dataset.embed === '1' || location.pathname === '/embed';
+      const q = new URLSearchParams(location.search), fromPage = q.get('lr_site') || '';
+      const old = tabStore.get('lr-src'); if (old && !fromPage) return JSON.parse(old);
+      const embed = document.documentElement.dataset.embed === '1' || location.pathname === '/embed';
       const host = (u) => { try { const h = new URL(u).hostname; return h && h !== location.hostname ? h : ''; } catch (e) { return ''; } };
       const pick = (k) => q.get('lr_' + k) || q.get(k) || '';
       const src = { utm: pick('utm_source'), medium: pick('utm_medium'), campaign: pick('utm_campaign'), gclid: !!(pick('gclid') || pick('gbraid') || pick('wbraid')), fbclid: !!pick('fbclid'),
-        ref: embed ? (q.get('lr_ref') || '') : host(document.referrer), site: embed ? (q.get('lr_site') || host(document.referrer)) : '', widget: embed };
+        ref: embed || fromPage ? (q.get('lr_ref') || '') : host(document.referrer), site: embed ? (fromPage || host(document.referrer)) : fromPage, page: q.get('lr_page') || '', widget: embed };
       tabStore.set('lr-src', JSON.stringify(src));
       return src;
     } catch (e) { return null; }
@@ -6552,6 +6553,11 @@
           <section class="panel"><h2>By service</h2>${shareList(r.byService, T.revenue)}</section>
           <section class="panel"><h2>By vehicle type</h2>${shareList(r.byVehicleType, T.revenue)}</section>
         </div>
+        ${(() => { const W = r.website; if (!W) return ''; const li = (a) => a.map((x) => `<div class="spread small"><span>${esc(x.label)}</span><b class="num">${x.n}</b></div>`).join(''); return `<h2 class="rephead" id="rp-site">Bookings from your website</h2>
+        <p class="small muted">Rides booked online after a visit to your own website, and rides booked in the website chat. By the date they were booked. Phone calls are not counted here.</p>
+        <div class="tiles"><div class="tile"><span class="label">Website bookings</span><b class="num">${W.bookings}</b></div><div class="tile"><span class="label">Booked value</span><b class="num">${money0(W.revenue)}</b><span class="small faint">Return rides included</span></div></div>
+        ${W.bookings ? `<div class="repgrid"><section class="panel"><h2>How they found your website</h2><div class="stack" style="gap:6px">${li(W.found)}</div></section><section class="panel"><h2>Page they booked from</h2><div class="stack" style="gap:6px;overflow-wrap:anywhere">${li(W.pages)}</div></section></div>
+        <div class="tablewrap"><table><thead><tr><th>Booked</th><th>Trip</th><th>Passenger</th><th>Page</th><th>Found by</th><th class="r">Total</th></tr></thead><tbody>${W.rows.map((x) => `<tr><td class="small">${esc(ymdLabel(x.booked, 'day'))}</td><td class="mono small">${esc(x.ref)}</td><td>${esc(x.passenger)}</td><td class="small" style="overflow-wrap:anywhere">${esc(x.page)}</td><td class="small">${esc(x.found)}</td><td class="r num">${money(x.total)}</td></tr>`).join('')}</tbody></table></div>` : '<p class="small faint">No website bookings in this range.</p>'}`; })()}
         ${(() => { const S = r.sources || { rows: [] }; return `<h2 class="rephead">Lead sources</h2>
         <p class="small muted">Where new leads, quotes and bookings came from, by the date they came in. Google Ads, Facebook and other ads show here when the ad link carries a click ID or utm_source.${S.quoteRate == null ? '' : ` Quotes sent: ${S.quotesSent}, booked: ${S.quotesBooked} (${S.quoteRate}%).`}</p>
         <div class="tablewrap"><table><thead><tr><th>Source</th><th class="r">Leads</th><th class="r">Leads booked</th><th class="r">Quotes</th><th class="r">Bookings</th><th class="r">New customers</th><th class="r">Revenue</th></tr></thead><tbody>

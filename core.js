@@ -7410,7 +7410,7 @@
     function cleanSrc(x) {
       if (!x || typeof x !== 'object') return null;
       const w = (v, n) => str(v, n).replace(/[^\w .:/@+-]/g, '');
-      const s = { utm: w(x.utm, 60).toLowerCase(), medium: w(x.medium, 60).toLowerCase(), campaign: w(x.campaign, 100), ref: w(x.ref, 120).toLowerCase().replace(/^www\./, ''), site: w(x.site, 120).toLowerCase().replace(/^www\./, '') };
+      const s = { utm: w(x.utm, 60).toLowerCase(), medium: w(x.medium, 60).toLowerCase(), campaign: w(x.campaign, 100), ref: w(x.ref, 120).toLowerCase().replace(/^www\./, ''), site: w(x.site, 120).toLowerCase().replace(/^www\./, ''), page: w(x.page, 120) };
       for (const k of Object.keys(s)) if (!s[k]) delete s[k];
       if (x.gclid) s.gclid = true;
       if (x.fbclid) s.fbclid = true;
@@ -7421,11 +7421,47 @@
     const SOCIAL_RE = /(^|\.)(facebook|instagram|fb|messenger)\.|^(l|lm|m)\.facebook\./;
     const PAID_RE = /^(cpc|ppc|paid|paidsearch|sem|ads?)$/;
     const capWord = (w) => w.charAt(0).toUpperCase() + w.slice(1);
+    // The company's own website: the booking address without its first word
+    // (reserve.carinaride.com belongs to carinaride.com), and any address under it.
+    function ownSite(c, host) {
+      const d = String((c && c.domain) || '').toLowerCase().replace(/^www\./, ''), p = d.split('.');
+      const root = p.length > 2 ? p.slice(1).join('.') : d, h = String(host || '').toLowerCase().replace(/^www\./, '');
+      return !!root && root.includes('.') && !!h && h !== d && (h === root || h.endsWith('.' + root));
+    }
+    const chatBooked = (x) => !!(x.webChat || (x.byAgent && (x.history || []).some((h) => h.by === 'Website chat')));
+    // Came through the company's own website: a Book button, the widget or the website chat.
+    function fromSite(x) {
+      if (chatBooked(x)) return true;
+      if (x.farmIn || !x.src || x.source === 'phone') return false;
+      const c = coOf(x), s = x.src;
+      return !!(s.widget || ownSite(c, s.site) || ownSite(c, s.ref));
+    }
+    // How a website visitor found the website.
+    function foundBy(x) {
+      const s = x.src || {}, r = ownSite(coOf(x), s.ref) ? '' : s.ref || '';
+      if (chatBooked(x)) return 'Website chat';
+      if (s.gclid || (/^(google|adwords)$/.test(s.utm || '') && PAID_RE.test(s.medium || ''))) return 'Google Ads';
+      if (s.fbclid || /^(facebook|instagram|fb|ig|meta)$/.test(s.utm || '') || (r && SOCIAL_RE.test(r))) return 'Facebook and Instagram';
+      if (s.utm) return capWord(s.utm);
+      if (r && SEARCH_RE.test(r)) return 'Google and other search';
+      if (r) return r;
+      return s.page ? 'Came straight to the website' : 'Not recorded';
+    }
+    function siteBookings(c, from, to) {
+      const tz = c.timezone, inR = (iso) => { const d = localParts(iso, tz).date; return d >= from && d <= to; };
+      const all = db.trips.filter((t) => t.companyId === c.id && !t.officeDeleted && t.status !== 'cancelled' && inR(t.createdAt) && fromSite(t));
+      const main = all.filter((t) => !(t.returnOf || t.groupOf || t.landingOf || (t.series && t.series.n > 1)));
+      const count = (f) => { const m = {}; for (const t of main) { const k = f(t); m[k] = (m[k] || 0) + 1; } return Object.entries(m).sort((a, b) => b[1] - a[1]).map(([label, n]) => ({ label, n })); };
+      const pageOf = (t) => chatBooked(t) ? 'Website chat' : t.src.site || t.src.page ? (t.src.site || '') + (t.src.page || '') : t.src.ref || 'Not recorded';
+      return { bookings: main.length, revenue: round2(all.reduce((s, t) => s + t.price.total, 0)), found: count(foundBy), pages: count(pageOf).slice(0, 10),
+        rows: main.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt))).slice(0, 200).map((t) => ({ id: t.id, ref: t.ref, booked: localParts(t.createdAt, tz).date, passenger: t.passengerName || '', page: pageOf(t), found: foundBy(t), total: t.price.total })) };
+    }
     // One plain name per source, used on the Leads board and in Reports.
     function channelOf(x) {
       if (!x) return 'Online (not tracked)';
       if (x.farmIn || x.source === 'partner' || x.source === 'affiliate') return 'Partner companies';
       if (x.agent) return 'Travel agents';
+      if (chatBooked(x)) return 'Your website';
       if (x.source === 'import') return 'Imported';
       if (x.source === 'highlevel') return 'HighLevel';
       if (x.source === 'phone' || x.source === 'Added by the office' || x.source === 'Quote by the office') return 'Phone and office';
@@ -7434,6 +7470,7 @@
       if (s.gclid || (/^(google|adwords)$/.test(s.utm || '') && PAID_RE.test(s.medium || ''))) return 'Google Ads';
       if (s.fbclid || /^(facebook|instagram|fb|ig|meta)$/.test(s.utm || '')) return 'Facebook and Instagram';
       if (s.utm) return capWord(s.utm);
+      if (fromSite(x)) return 'Your website';
       if (s.ref && SEARCH_RE.test(s.ref)) return 'Google and other search';
       if (s.ref && SOCIAL_RE.test(s.ref)) return 'Facebook and Instagram';
       if (s.widget) return 'Your website';
@@ -7538,7 +7575,7 @@
         series: buckets,
         bySource: by(srcLabel), byService: by((t) => SERVICES[t.service] || t.service), byVehicleType: by((t) => t.vehicleType),
         byPayment: [['Paid', paid], ['On company account', onAccount], ['Not paid yet', unpaid]].map(([label, arr]) => ({ key: label, label, trips: arr.length, revenue: sum(arr, (t) => t.price.total) })).filter((r) => r.trips),
-        customers, drivers, vehicles, sources: leadSources(c, from, to),
+        customers, drivers, vehicles, sources: leadSources(c, from, to), website: siteBookings(c, from, to),
         rows: done.concat(cancelled).sort((x, y) => x.pickupAt.localeCompare(y.pickupAt)).map((t) => {
           const v = tripView(t);
           return { date: dayOf(t), time: localParts(t.pickupAt, tz).hour + ':' + String(localParts(t.pickupAt, tz).minute).padStart(2, '0'), ref: t.ref, status: STATUS_LABELS[t.status], service: SERVICES[t.service], passenger: t.passengerName, account: v.account ? v.account.name : '', po: t.poNumber || '', costCenter: t.costCenter || '',
@@ -9657,6 +9694,7 @@
         const r = await asAgent(c, 'dispatch.createTrip', { booking: b });
         const t = db.trips.find((x) => x.id === r.id);
         t.byAgent = true;
+        if (call.chat) t.webChat = true;
         log(t, 'note', call.chat ? 'Website chat' : 'Phone agent', call.chat ? 'Booked in the website chat' : `Booked on a call from ${call.from || 'a hidden number'}`);
         if (call.chat) { call.booked = (call.booked || 0) + 1; if (!call.callerName) call.callerName = t.passengerName; }
         let cardLink = false;
@@ -9664,7 +9702,7 @@
         call.refs = [...new Set([...(call.refs || []), t.ref])];
         call.outcome = 'booked';
         const rt = t.returnId && db.trips.find((x) => x.id === t.returnId);
-        if (rt) { rt.byAgent = true; log(rt, 'note', 'Phone agent', `Return booked on a call from ${call.from || 'a hidden number'}`); call.refs = [...new Set([...(call.refs || []), rt.ref])]; }
+        if (rt) { rt.byAgent = true; if (call.chat) rt.webChat = true; log(rt, 'note', 'Phone agent', `Return booked on a call from ${call.from || 'a hidden number'}`); call.refs = [...new Set([...(call.refs || []), rt.ref])]; }
         return { booked: true, ref: t.ref, ...(rt ? { returnRef: rt.ref, returnPickupTime: sayTime(rt.pickupAt, c), returnTotal: rt.price.total } : {}), pickupTime: sayTime(t.pickupAt, c), vehicleType: t.vehicleType, total: t.price.total, cardLinkTexted: cardLink, payNote: cardLink ? `A link to add a card was sent. ${chargeNote(c)}.` : t.accountId ? 'Billed to the company account.' : '' };
       },
       find_rides(c, call, a) {

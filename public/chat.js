@@ -101,6 +101,35 @@
       .catch(function () { done('Sorry, I could not connect. Please check your internet and try again.'); });
   };
 
+  // Booking links on the company's website carry the page and how the visitor
+  // found the website, so the office can see which bookings the website brought.
+  function track() {
+    if (spa || location.origin === base) return;
+    var root = function (h) { return h.replace(/^www\./, '').split('.').slice(-2).join('.'); };
+    var q = new URLSearchParams(location.search), ref = '', K = 'lr-visit', v = null;
+    try { ref = new URL(document.referrer).hostname; } catch (e) { /* no referrer */ }
+    if (ref && root(ref) === root(location.hostname)) ref = '';
+    var paid = q.get('gclid') || q.get('gbraid') || q.get('wbraid');
+    try { v = JSON.parse(localStorage.getItem(K) || 'null'); } catch (e) { /* storage is off */ }
+    if (v && !(Date.now() - v.at < 30 * 864e5)) v = null;
+    if (ref || paid || q.get('fbclid') || q.get('utm_source')) {
+      v = { at: Date.now(), ref: ref.replace(/^www\./, ''), g: !!paid, f: !!q.get('fbclid'), s: q.get('utm_source') || '', m: q.get('utm_medium') || '', c: q.get('utm_campaign') || '' };
+      try { localStorage.setItem(K, JSON.stringify(v)); } catch (e) { /* storage is off */ }
+    }
+    var mark = function (e) {
+      var a = e.target && e.target.closest && e.target.closest('a[href]'), u;
+      if (!a) return;
+      try { u = new URL(a.href); } catch (x) { return; }
+      if (u.origin !== base) return;
+      var p = { lr_site: location.hostname.replace(/^www\./, ''), lr_page: location.pathname.slice(0, 120) };
+      if (v) { p.lr_ref = v.ref; p.lr_utm_source = v.s; p.lr_utm_medium = v.m; p.lr_utm_campaign = v.c; if (v.g) p.lr_gclid = '1'; if (v.f) p.lr_fbclid = '1'; }
+      Object.keys(p).forEach(function (k) { if (p[k]) u.searchParams.set(k, p[k]); });
+      a.href = u.href;
+    };
+    ['pointerdown', 'click', 'auxclick'].forEach(function (n) { document.addEventListener(n, mark, true); });
+  }
+  try { track(); } catch (e) { /* never get in the way of the page */ }
+
   function place() {
     // Keep clear of a floating call button on the page, if there is one.
     var fc = document.querySelector('.float-call');
