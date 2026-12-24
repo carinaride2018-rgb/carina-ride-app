@@ -891,6 +891,11 @@
         c.rates.hotelPierSeeded = true;
         c.rates.flatRates = [{ id: 'flat_hotel_piers', ...clone(CRUISE_PIERS), name: 'Downtown Seattle to cruise piers', mode: 'between', other: 'flat_downtown', prices: { 'Sedan': 70, 'SUV': 95, 'Business Van': 160, 'Sprinter Van': 190 } }, ...(c.rates.flatRates || [])];
       }
+      // Dawit 2026-12-23: Google review link back on in the after-trip review request (paused 2026-11-22), once.
+      for (const c of d.companies || []) if (!c.googleReviewBack && (c.slug === 'carina-ride' || /^carina ride\b/i.test(String(c.name || '').trim()))) {
+        c.googleReviewBack = true;
+        if (!(c.clientMsgs && c.clientMsgs.reviewUrl)) c.clientMsgs = { ...(c.clientMsgs || {}), reviewUrl: 'https://g.page/r/Cd88lmVyqrTnEBE/review' };
+      }
       // Phone agent knowledge, added later: Carina Ride starts with the services from carinaride.com.
       for (const c of d.companies || []) if (c.slug === 'carina-ride' && !(c.phoneAgent && c.phoneAgent.notesSeeded)) {
         c.phoneAgent = { ...(c.phoneAgent || {}), notesSeeded: true };
