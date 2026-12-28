@@ -16,7 +16,7 @@
   'use strict';
 
   const SCHEMA_VERSION = 5;
-  const VEHICLE_TYPES = ['Sedan', 'SUV', 'Business Van', 'Sprinter Van', '22 PAX Mini Bus'];
+  const VEHICLE_TYPES = ['Sedan', 'SUV', 'Business Van', 'Sprinter Van', 'Mini Bus'];
   const SERVICES = { transfer: 'Transfer', airport: 'Airport transfer', hourly: 'By the hour' };
   const EVENT_TYPES = ['Wedding', 'Prom or homecoming', 'Corporate event', 'Airport group', 'Night out', 'Funeral', 'Tour', 'Other'];
   const DEFAULT_QUOTE = { validDays: 7 }; // no deposits: the customer saves a card instead
@@ -48,7 +48,7 @@
   const DEFAULT_RATES = {
     currency: 'USD', base: 15, perMile: 3.75, minFare: 85, hourly: 95, minHours: 3,
     gratuityPct: 20, taxPct: 0, waitPerMin: 1.5,
-    multipliers: { 'Sedan': 1, 'SUV': 1.3, 'Business Van': 1.9, 'Sprinter Van': 1.7, '22 PAX Mini Bus': 2.6 },
+    multipliers: { 'Sedan': 1, 'SUV': 1.3, 'Business Van': 1.9, 'Sprinter Van': 1.7, 'Mini Bus': 2.6 },
   };
   // Automatic price adjustments, add-ons and promo codes for each company.
   const DEFAULT_PRICING = {
@@ -107,7 +107,7 @@
   // URLs; the server serves them from public/media/vehicles.
   const SAMPLE_PHOTO_OF = { '1G6KB5RS4LU184417': 'sedan', '5LMJJ3LT2REL08820': 'suv', '1FBAX2CG5PKA01200': 'van10', W1W4EBHY3PT127764: 'van14' };
   // A stand-in photo for each type, used on booking cards until the company adds its own.
-  const TYPE_PHOTO = { 'Sedan': 'sedan', 'SUV': 'suv', 'Business Van': 'van10', 'Sprinter Van': 'van14', '22 PAX Mini Bus': 'minibus' };
+  const TYPE_PHOTO = { 'Sedan': 'sedan', 'SUV': 'suv', 'Business Van': 'van10', 'Sprinter Van': 'van14', 'Mini Bus': 'minibus' };
   const samplePhoto = (k) => ((typeof globalThis !== 'undefined' && globalThis.LIMO_CAR_PHOTOS) || {})[k] || `/media/vehicles/${k}.jpg`;
   // Hourly rate for a vehicle type: its own rate when the company set one,
   // otherwise the sedan hourly rate times the type's multiplier.
@@ -117,7 +117,7 @@
   const hourlyRate = (r, type) => rateBy(r, 'hourly', type);
   // Vehicle types from fewest seats to most: by the biggest car the company has
   // of each type, or a usual size for types it has no car of.
-  const USUAL_SEATS = { 'Sedan': 3, 'SUV': 6, 'Business Van': 8, 'Sprinter Van': 14, '22 PAX Mini Bus': 22 };
+  const USUAL_SEATS = { 'Sedan': 3, 'SUV': 6, 'Business Van': 8, 'Sprinter Van': 14, 'Mini Bus': 24 };
   function typesBySize(vehicles) {
     const cap = {};
     for (const v of vehicles || []) if (v.status !== 'retired') cap[v.type] = Math.max(cap[v.type] || 0, v.capacity || 0);
@@ -126,9 +126,9 @@
   }
   const bySeats = (a, b) => (a.capacity || 0) - (b.capacity || 0) || VEHICLE_TYPES.indexOf(a.type) - VEHICLE_TYPES.indexOf(b.type) || String(a.name || '').localeCompare(String(b.name || ''));
   // Checked (large) bags per vehicle type; a company can change these in Settings.
-  const DEFAULT_BAGS = { 'Sedan': 3, 'SUV': 4, 'Business Van': 10, 'Sprinter Van': 14, '22 PAX Mini Bus': 24 };
+  const DEFAULT_BAGS = { 'Sedan': 3, 'SUV': 4, 'Business Van': 10, 'Sprinter Van': 14, 'Mini Bus': 24 };
   // Carry-ons per vehicle type, on top of the checked bags (Dawit 2026-11-12).
-  const DEFAULT_CARRY = { 'Sedan': 2, 'SUV': 3, 'Business Van': 5, 'Sprinter Van': 7, '22 PAX Mini Bus': 12 };
+  const DEFAULT_CARRY = { 'Sedan': 2, 'SUV': 3, 'Business Van': 5, 'Sprinter Van': 7, 'Mini Bus': 12 };
   // Do these bags fit? A sedan with any carry-on takes one checked bag fewer
   // (3 checked, or 2 checked and 2 carry-ons). A carry-on over the limit may
   // use a free checked-bag place.
@@ -839,14 +839,15 @@
     // Collections added without a schema bump. Old free-text "company account"
     // names on customers become real corporate accounts.
     function normalize(d) {
-      // "Party Bus" became "22 PAX Mini Bus" (v137): every stored value and key.
-      { const j = JSON.stringify(d); if (j.includes('"Party Bus"')) Object.assign(d, JSON.parse(j.split('"Party Bus"').join('"22 PAX Mini Bus"'))); }
+      // "Party Bus" became "22 PAX Mini Bus" (v137), then "Mini Bus": every stored value and key.
+      { const j = JSON.stringify(d); if (j.includes('"Party Bus"')) Object.assign(d, JSON.parse(j.split('"Party Bus"').join('"Mini Bus"'))); }
+      { const j = JSON.stringify(d); if (j.includes('"22 PAX Mini Bus"')) Object.assign(d, JSON.parse(j.split('"22 PAX Mini Bus"').join('"Mini Bus"'))); }
       // Dawit 2026-11-02: Carina Ride's downtown Seattle flat rates, set once (editable in Rates & brand).
       for (const c of d.companies) if (c.rates && !c.rates.flatSeeded && (/^carina[- ]ride/.test(String(c.slug || '')) || /^carina ride\b/i.test(String(c.name || '').trim()))) {
         c.rates.flatSeeded = true;
-        if (!(c.rates.flatRates || []).length) c.rates.flatRates = [{ id: 'flat_downtown', ...clone(DOWNTOWN_SEATTLE), prices: { 'Sedan': 110, 'SUV': 145, 'Business Van': 220, 'Sprinter Van': 275, '22 PAX Mini Bus': 475 } }];
+        if (!(c.rates.flatRates || []).length) c.rates.flatRates = [{ id: 'flat_downtown', ...clone(DOWNTOWN_SEATTLE), prices: { 'Sedan': 110, 'SUV': 145, 'Business Van': 220, 'Sprinter Van': 275, 'Mini Bus': 475 } }];
       }
-      // Dawit 2026-11-05: 22 PAX Mini Bus flat rate goes from $450 to $475 (downtown and cruise piers), once.
+      // Dawit 2026-11-05: Mini Bus flat rate goes from $450 to $475 (downtown and cruise piers), once.
       // Carina Ride's booking pages look like carinaride.com: dark page, red #c8302c (Dawit 2026-11-07).
       for (const c of d.companies || []) if (!c.styleSeeded && (/^carina[- ]ride/.test(String(c.slug || '')) || /^carina ride\b/i.test(String(c.name || '').trim()))) {
         c.styleSeeded = true; c.color = '#c8302c'; c.pageStyle = 'dark';
@@ -878,13 +879,13 @@
       }
       for (const c of d.companies) if (c.rates && !c.rates.minibus475 && (/^carina[- ]ride/.test(String(c.slug || '')) || /^carina ride\b/i.test(String(c.name || '').trim()))) {
         c.rates.minibus475 = true;
-        for (const z of c.rates.flatRates || []) if (z.prices && Number(z.prices['22 PAX Mini Bus']) === 450) z.prices['22 PAX Mini Bus'] = 475;
+        for (const z of c.rates.flatRates || []) if (z.prices && Number(z.prices['Mini Bus']) === 450) z.prices['Mini Bus'] = 475;
       }
       // Dawit 2026-11-05: the same flat rates for SEA ↔ Pier 66 and Pier 91 (Pier 91 is outside downtown).
       for (const c of d.companies) if (c.rates && c.rates.flatSeeded && !c.rates.piersSeeded && (/^carina[- ]ride/.test(String(c.slug || '')) || /^carina ride\b/i.test(String(c.name || '').trim()))) {
         c.rates.piersSeeded = true;
         const dt = (c.rates.flatRates || []).find((z) => z.id === 'flat_downtown');
-        if (!(c.rates.flatRates || []).some((z) => z.id === 'flat_piers')) (c.rates.flatRates = c.rates.flatRates || []).push({ id: 'flat_piers', ...clone(CRUISE_PIERS), prices: clone((dt && dt.prices) || { 'Sedan': 110, 'SUV': 145, 'Business Van': 220, 'Sprinter Van': 275, '22 PAX Mini Bus': 475 }) });
+        if (!(c.rates.flatRates || []).some((z) => z.id === 'flat_piers')) (c.rates.flatRates = c.rates.flatRates || []).push({ id: 'flat_piers', ...clone(CRUISE_PIERS), prices: clone((dt && dt.prices) || { 'Sedan': 110, 'SUV': 145, 'Business Van': 220, 'Sprinter Van': 275, 'Mini Bus': 475 }) });
       }
       // Dawit 2026-12: downtown Seattle hotel to or from Pier 66 / Pier 91 has its own lower flat rate.
       for (const c of d.companies || []) if (c.rates && !c.rates.hotelPierSeeded && (/^carina[- ]ride/.test(String(c.slug || '')) || /^carina ride\b/i.test(String(c.name || '').trim()))) {
@@ -4594,7 +4595,7 @@
       if (exact) return exact;
       const car = db.vehicles.find((k) => k.companyId === c.id && k.name && k.name.toLowerCase() === v);
       if (car) return car.type;
-      if (/bus|coach/.test(v)) return '22 PAX Mini Bus';
+      if (/bus|coach/.test(v)) return 'Mini Bus';
       if (/sprinter|14|executive van|limo van/.test(v)) return 'Sprinter Van';
       if (/van|transit|10/.test(v)) return 'Business Van';
       if (/suv|navigator|escalade|suburban|yukon|tahoe|expedition/.test(v)) return 'SUV';
@@ -5365,12 +5366,12 @@
     }
     function hlVehicle(text, pax) {
       const s = fold(text);
-      if (/\bbus\b|coach|22/.test(s)) return '22 PAX Mini Bus';
+      if (/\bbus\b|coach|22/.test(s)) return 'Mini Bus';
       if (/sprinter|\b1[0-5]\b/.test(s)) return 'Sprinter Van';
       if (/\bvan\b|transit|\b[6-9]\b/.test(s)) return 'Business Van';
       if (/suv|suburban|escalade|navigator|yukon|tahoe/.test(s)) return 'SUV';
       if (/sedan|tesla|\bcar\b|xts|town ?car/.test(s)) return 'Sedan';
-      return pax <= 3 ? 'Sedan' : pax <= 5 ? 'SUV' : pax <= 8 ? 'Business Van' : pax <= 14 ? 'Sprinter Van' : '22 PAX Mini Bus';
+      return pax <= 3 ? 'Sedan' : pax <= 5 ? 'SUV' : pax <= 8 ? 'Business Van' : pax <= 14 ? 'Sprinter Van' : 'Mini Bus';
     }
     function hlLead(c, body) {
       const f = hlFields(body);
@@ -6443,7 +6444,7 @@
     // Does this partner run a vehicle of the trip's type that seats everyone, or
     // a bigger one (never a mini bus unless that's what was booked)?
     const partnerFits = (c, t) => db.vehicles.some((v) => v.companyId === c.id && v.status === 'active' && v.capacity >= t.passengers
-      && (v.type === t.vehicleType || (v.type !== '22 PAX Mini Bus' && VEHICLE_TYPES.indexOf(v.type) > VEHICLE_TYPES.indexOf(t.vehicleType))));
+      && (v.type === t.vehicleType || (v.type !== 'Mini Bus' && VEHICLE_TYPES.indexOf(v.type) > VEHICLE_TYPES.indexOf(t.vehicleType))));
     // The company's partner order for automatic farm-out: the chosen list, or
     // every network member serving the trip's pickup city (or the company's own
     // cities) when none is chosen yet.
@@ -6647,7 +6648,7 @@
       return want.length >= 3 && ((c.network.cities || []).some((x) => fold(cityName(x)).startsWith(want)) || (c.network.airports || []).some((k) => fold(AIRPORTS[k] ? AIRPORTS[k][2] : '').startsWith(want)));
     }
     const fitsFor = (c, vehicleType, passengers) => db.vehicles.some((v) => v.companyId === c.id && v.status === 'active' && v.capacity >= passengers
-      && (!vehicleType || v.type === vehicleType || (v.type !== '22 PAX Mini Bus' && VEHICLE_TYPES.indexOf(v.type) > VEHICLE_TYPES.indexOf(vehicleType))));
+      && (!vehicleType || v.type === vehicleType || (v.type !== 'Mini Bus' && VEHICLE_TYPES.indexOf(v.type) > VEHICLE_TYPES.indexOf(vehicleType))));
     function tripsDone(c) { return db.farmouts.filter((f) => f.toCompanyId === c.id && f.status === 'completed').length; }
     def('network.directory', STAFF, false, (ctx, a) => {
       const me = ctx.company, place = placeQuery(a.q);
@@ -8867,6 +8868,8 @@
       const m = M[method];
       if (!m) throw new ApiError('Unknown action.', 404);
       await ensure();
+      // A page or phone app opened before the rename still sends the old name.
+      if (args && typeof args === 'object') { const j = JSON.stringify(args); if (j && j.includes('"22 PAX Mini Bus"')) args = JSON.parse(j.split('"22 PAX Mini Bus"').join('"Mini Bus"')); }
       const ctx = { token, user: null, company: null, dirty: false };
       if (m.roles !== 'public') {
         const s = token && db.sessions[token];
@@ -9054,7 +9057,7 @@
       const eCls = mkVeh(pot, { name: 'Mercedes-Benz E-Class', type: 'Sedan', capacity: 3, plate: 'WA 7Y2031', color: 'Black', year: 2023, odometer: 27400, lastServiceOdometer: 25000 });
       const tahoe = mkVeh(pot, { name: 'Chevrolet Tahoe', type: 'SUV', capacity: 6, plate: 'WA 9K4410', color: 'Black', year: 2024, odometer: 15800, lastServiceOdometer: 15000 });
       mkVeh(pot, { name: 'Ford Transit Executive', type: 'Sprinter Van', capacity: 12, plate: 'WA TRN-88', color: 'Black', year: 2022, odometer: 52100, lastServiceOdometer: 50000 });
-      mkVeh(pot, { name: 'Ford E-450 Mini Bus', type: '22 PAX Mini Bus', capacity: 22, plate: 'WA BUS-30', color: 'White', year: 2020, odometer: 88200, lastServiceOdometer: 86000 });
+      mkVeh(pot, { name: 'Ford E-450 Mini Bus', type: 'Mini Bus', capacity: 22, plate: 'WA BUS-30', color: 'White', year: 2020, odometer: 88200, lastServiceOdometer: 86000 });
       await mkUser({ role: 'admin', companyId: pot.id, name: 'Grace Lin', email: 'dispatch@pugetsound.demo', phone: '(425) 555-0188' });
       const james = await mkDriver({ companyId: pot.id, name: 'James Carter', photo: sampleFace('#dcdcef', '#f0c8a8', '#7a5532', '#2b2f38'), email: 'james@pugetsound.demo', phone: '(425) 555-0124', vehicleId: tahoe.id, licenseExp: day(600), permitExp: day(240), hireDate: day(-700) });
       const omar = await mkDriver({ companyId: pot.id, name: 'Omar Haddad', photo: sampleFace('#efe2c8', '#b9835c', '#1a1410', '#1d2230'), email: 'omar@pugetsound.demo', phone: '(425) 555-0139', vehicleId: eCls.id, licenseExp: day(380), permitExp: day(150), hireDate: day(-260) });
@@ -9096,7 +9099,7 @@
       farm(fo3, cap, 260, 'We do not have a 10-seat van free. Thank you!', 'completed', { driver: sam, vehicle: str8, settled: true, by: 'Grace Lin' });
       const fo4 = trip(sum, kyle, { pickup: 'Seattle-Tacoma International Airport (SEA), arrivals', dropoff: 'Four Seasons Hotel Seattle, 99 Union St, Seattle, WA', pickupAt: at(60 * 24 + 300), vehicleType: 'SUV', passengers: 2, flight: 'UA 1517', meetGreet: true, notes: 'Our regular client from Denver, travelling for work.' }, { createdMin: -90 });
       farm(fo4, cap, 140, 'Our client is flying into Seattle tomorrow. Could you cover the airport pickup?', 'offered', { by: 'Greg Lindqvist' });
-      const fo5 = trip(cap, priya, { service: 'hourly', hours: 6, pickup: 'Acme Corp, 1201 3rd Ave, Seattle, WA', dropoff: '', pickupAt: at(60 * 24 * 2), vehicleType: '22 PAX Mini Bus', passengers: 24 }, { createdMin: -60 * 30, source: 'phone' });
+      const fo5 = trip(cap, priya, { service: 'hourly', hours: 6, pickup: 'Acme Corp, 1201 3rd Ave, Seattle, WA', dropoff: '', pickupAt: at(60 * 24 * 2), vehicleType: 'Mini Bus', passengers: 24 }, { createdMin: -60 * 30, source: 'phone' });
       farm(fo5, pot, Math.round(fo5.price.total * 0.8), 'Company offsite, mini bus for the day.', 'declined', { reason: 'Our mini bus is booked for a wedding that day.', by: 'Nadia Hassan' });
       db.netMessages.push({ id: id('nm'), fromCompanyId: pot.id, toCompanyId: cap.id, farmoutId: null, text: 'Hi Nadia, we have two Tahoes free this weekend if you need cover for the marathon.', by: 'Grace Lin', system: false, at: at(-60 * 5) });
       db.netMessages.push({ id: id('nm'), fromCompanyId: cap.id, toCompanyId: pot.id, farmoutId: null, text: 'Thanks Grace, I will send anything we cannot cover. Same rates as last month?', by: 'Nadia Hassan', system: false, at: at(-60 * 4) });
