@@ -3976,10 +3976,12 @@
     adsLoaded.add(aw);
     window.gtag('config', aw);
   }
+  const gaTagOf = (co) => (!DEMO && co && /^G-[A-Z0-9]+$/.test(co.gaTag || '') ? co.gaTag : '');
   function adsLoad(co) {
-    const tag = adsTagOf(co); if (!tag) return false;
-    gtagLoad(tag.split('/')[0]);
-    return true;
+    const tag = adsTagOf(co), ga = gaTagOf(co);
+    if (tag) gtagLoad(tag.split('/')[0]);
+    if (ga) gtagLoad(ga);
+    return !!(tag || ga);
   }
   // LimoRelay's own Google Ads (the owner sets the ID under Sales). The tag
   // runs on the LimoRelay home page; a company sign-up counts as a conversion.
@@ -4013,6 +4015,11 @@
     if (!t || !adsLoad(co)) return Promise.resolve();
     const all = [t, t.returnTrip, ...(t.moreTrips || [])].filter(Boolean);
     const value = Math.round(all.reduce((n, x) => n + Number((x.price && x.price.total) || 0), 0) * 100) / 100;
+    // Google Analytics: the same booking as a purchase. Only the fare and the
+    // booking number are sent, never the customer's details.
+    const ga = gaTagOf(co), ref = String(t.ref || t.id || '');
+    if (ga) window.gtag('event', 'purchase', { send_to: ga, value, currency: 'USD', transaction_id: ref, items: all.map((x) => ({ item_id: String(x.vehicleType || 'ride'), item_name: String(x.vehicleType || 'Ride'), price: Number((x.price && x.price.total) || 0), quantity: 1 })), transport_type: 'beacon' });
+    if (!adsTagOf(co)) return new Promise((done) => setTimeout(done, 400));
     return new Promise((done) => {
       const end = setTimeout(done, 1200); // never hold the customer up for long
       window.gtag('event', 'conversion', { send_to: adsTagOf(co), value, currency: 'USD', transaction_id: String(t.ref || t.id || ''), transport_type: 'beacon', event_callback: () => { clearTimeout(end); done(); } });
@@ -7213,6 +7220,8 @@
               <span class="hint">Customers see your name in the address bar. After you save, add a CNAME record for this name where you bought the domain, pointing to <span class="mono">livery-9xtm.onrender.com</span>, and ask LimoRelay to turn it on.</span></label>
             <label class="field"><span>Google Ads conversion tag <span class="faint">(optional)</span></span><input id="rs-adstag" name="adsTag" class="mono" placeholder="AW-123456789/AbCdEfGh" value="${esc(s.company.adsTag || '')}" ${ro}>
               <span class="hint">From Google Ads: Goals → Conversions → your booking action → Tag setup (the send_to value). Each booking made on your booking page is then counted in Google Ads, with its fare.</span></label>
+            <label class="field"><span>Google Analytics ID <span class="faint">(optional)</span></span><input id="rs-gatag" name="gaTag" class="mono" placeholder="G-ABC123DEF4" value="${esc(s.company.gaTag || '')}" ${ro}>
+              <span class="hint">From Google Analytics: Admin → Data streams → your website → Measurement ID. Counts visits to your booking page, and each booking as a purchase with its fare.</span></label>
           </div>
           <div class="panel stack"><h2>Rates</h2>
             <div class="grid3">${num('minHours', 'Minimum hours (by the hour)', 1)}
@@ -7406,7 +7415,7 @@
         const policy = { editHours: f.pol_editHours, cancelHours: f.pol_cancelHours, cancelFeePct: f.pol_cancelFeePct, waitAirport: f.pol_waitAirport, waitOther: f.pol_waitOther, noShowFeePct: f.pol_noShowFeePct, chargeWhen: f.pol_chargeWhen, chargeHours: f.pol_chargeHours };
         await busy($('button[type=submit]', e.target), async () => {
           try {
-            const res = await api('dispatch.saveSettings', { name: f.name, color: f.color, pageStyle: f.pageStyle, tagline: f.tagline, domain: f.domain, adsTag: f.adsTag, phone: f.phone, email: f.email, rates, policy, terms: f.terms, payOptions: { card: !!f.payCard, cash: !!f.payCash }, payDeadline: !!f.payDeadline, watchReminders: f.watchName && f.watchPhone ? [{ name: f.watchName, phone: f.watchPhone, minutes: f.watchMin }] : [] });
+            const res = await api('dispatch.saveSettings', { name: f.name, color: f.color, pageStyle: f.pageStyle, tagline: f.tagline, domain: f.domain, adsTag: f.adsTag, gaTag: f.gaTag, phone: f.phone, email: f.email, rates, policy, terms: f.terms, payOptions: { card: !!f.payCard, cash: !!f.payCash }, payDeadline: !!f.payDeadline, watchReminders: f.watchName && f.watchPhone ? [{ name: f.watchName, phone: f.watchPhone, minutes: f.watchMin }] : [] });
             setSession({ ...session, company: { ...session.company, ...res.company } });
             toast('Saved.'); draw();
           } catch (err) { showErr($('#rs-err', v), err); }

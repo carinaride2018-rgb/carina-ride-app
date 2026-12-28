@@ -903,6 +903,8 @@
       }
       // Business discount, added later: Carina Ride starts at 6%, others at 0.
       for (const c of d.companies || []) if (c.adsTag == null) c.adsTag = c.slug === 'carina-ride' ? 'AW-774934890/BN9ZCLC0n7IdEOqiwvEC' : '';
+      // Google Analytics: Carina Ride's own property, the same one as on carinaride.com.
+      for (const c of d.companies || []) if (c.gaTag == null) c.gaTag = c.slug === 'carina-ride' ? 'G-BT1G1D2YCT' : '';
       for (const c of d.companies || []) if (c.pricing && c.pricing.bizPct == null) c.pricing.bizPct = c.slug === 'carina-ride' ? 6 : 0;
       // Pickup location fees, added later: Carina Ride starts with the three Seattle stadiums at 40%.
       for (const c of d.companies || []) if (c.pricing && !Array.isArray(c.pricing.locationFees)) c.pricing.locationFees = c.slug === 'carina-ride' ? [
@@ -1041,7 +1043,7 @@
     const coPayMode = (c) => (payMode === 'demo' ? 'demo' : c && gwKind(c) !== 'stripe' && gwReady(c) ? 'stripe' : payMode);
     const cardsOn = (c) => payOpts(c).card !== false && (payMode === 'demo' || gwReady(c));
     const cashOn = (c) => !!payOpts(c).cash;
-    const pubCompany = (c) => c && ({ id: c.id, slug: c.slug, payDeadline: !!c.payDeadline, watchReminders: (c.watchReminders || []).map((w) => ({ name: w.name, phone: w.phone, minutes: w.minutes })), name: c.name, tagline: c.tagline, color: c.color, phone: c.phone, email: c.email, status: c.status, timezone: c.timezone, cards: cardsOn(c), cash: cashOn(c), cardChoice: payOpts(c).card !== false, payMode: coPayMode(c), payVia: payMode === 'demo' ? '' : GATEWAYS[gwKind(c)], logo: c.logo || '', banner: c.banner || '', aiPhone: c.phoneAgent && c.phoneAgent.on && c.phoneAgent.number && c.phoneAgent.onPage !== false ? c.phoneAgent.number : '', domain: c.domain || '', chat: !!(c.phoneAgent && c.phoneAgent.chat && live.voiceAgent), adsTag: c.adsTag || '', pageStyle: c.pageStyle === 'dark' ? 'dark' : 'light', ...(c.house ? { house: true } : {}) });
+    const pubCompany = (c) => c && ({ id: c.id, slug: c.slug, payDeadline: !!c.payDeadline, watchReminders: (c.watchReminders || []).map((w) => ({ name: w.name, phone: w.phone, minutes: w.minutes })), name: c.name, tagline: c.tagline, color: c.color, phone: c.phone, email: c.email, status: c.status, timezone: c.timezone, cards: cardsOn(c), cash: cashOn(c), cardChoice: payOpts(c).card !== false, payMode: coPayMode(c), payVia: payMode === 'demo' ? '' : GATEWAYS[gwKind(c)], logo: c.logo || '', banner: c.banner || '', aiPhone: c.phoneAgent && c.phoneAgent.on && c.phoneAgent.number && c.phoneAgent.onPage !== false ? c.phoneAgent.number : '', domain: c.domain || '', chat: !!(c.phoneAgent && c.phoneAgent.chat && live.voiceAgent), adsTag: c.adsTag || '', gaTag: c.gaTag || '', pageStyle: c.pageStyle === 'dark' ? 'dark' : 'light', ...(c.house ? { house: true } : {}) });
 
     async function hashPw(pw, salt) { return hash(String(pw), salt); }
     async function setPassword(u, pw) { u.salt = randomId(8); u.passHash = await hashPw(pw, u.salt); }
@@ -7759,6 +7761,11 @@
         if (d && /(^|\.)limorelay\.com$/.test(d)) fail('Use your own domain, for example book.yourcompany.com.');
         if (d && db.companies.some((x) => x !== c && x.domain === d)) fail('Another company already uses that address.');
         c.domain = d;
+      }
+      if ('gaTag' in a) {
+        const g = str(a.gaTag, 40).replace(/\s+/g, '').toUpperCase();
+        if (g && !/^G-[A-Z0-9]{6,14}$/.test(g)) fail('Enter the Google Analytics ID like G-ABC123DEF4.');
+        c.gaTag = g;
       }
       const name = str(a.name, 80);
       if (!name) fail('Enter the company name.');
