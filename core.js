@@ -7713,6 +7713,8 @@
       if (chatBooked(x)) return 'Website chat';
       if (s.gclid || (/^(google|adwords)$/.test(s.utm || '') && PAID_RE.test(s.medium || ''))) return 'Google Ads';
       if (s.fbclid || /^(facebook|instagram|fb|ig|meta)$/.test(s.utm || '') || (r && SOCIAL_RE.test(r))) return 'Facebook and Instagram';
+      // The QR code on the cars and window stickers: reserve...?utm_source=qr (Dawit 2026-12-29).
+      if (/^(qr|car-?qr|car-?sticker|sticker)$/.test(s.utm || '')) return 'QR code on the car';
       if (s.utm) return capWord(s.utm);
       if (r && SEARCH_RE.test(r)) return 'Google and other search';
       if (r) return r;
@@ -7740,6 +7742,7 @@
       if (!s) return 'Online (not tracked)';
       if (s.gclid || (/^(google|adwords)$/.test(s.utm || '') && PAID_RE.test(s.medium || ''))) return 'Google Ads';
       if (s.fbclid || /^(facebook|instagram|fb|ig|meta)$/.test(s.utm || '')) return 'Facebook and Instagram';
+      if (/^(qr|car-?qr|car-?sticker|sticker)$/.test(s.utm || '')) return 'QR code on the car';
       if (s.utm) return capWord(s.utm);
       if (fromSite(x)) return 'Your website';
       if (s.ref && SEARCH_RE.test(s.ref)) return 'Google and other search';
