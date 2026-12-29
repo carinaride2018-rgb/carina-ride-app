@@ -4127,7 +4127,7 @@
     const P = isAdmin ? new Proxy({}, { get: () => true }) : (session.user.perms || {});
     const tabs = [
       { key: 'board', label: 'Board' }, { key: 'inbox', label: 'Inbox' }, { key: 'phone', label: 'Phone agent' }, { key: 'trips', label: 'Trips' }, { key: 'calendar', label: 'Calendar' }, { key: 'quotes', label: 'Quotes' }, { key: 'leads', label: 'Leads' }, { key: 'flights', label: 'Flights' },
-      { key: 'drivers', label: 'Drivers' }, { key: 'fleet', label: 'Fleet' }, { key: 'incidents', label: 'Incidents' }, { key: 'customers', label: 'Customers' }, ...(P.reports ? [{ key: 'reports', label: 'Reports' }] : []),
+      { key: 'drivers', label: 'Drivers' }, { key: 'fleet', label: 'Fleet' }, { key: 'incidents', label: 'Incidents' }, { key: 'customers', label: 'Customers' }, ...(P.customers ? [{ key: 'invoices', label: 'Invoices' }] : []), ...(P.reports ? [{ key: 'reports', label: 'Reports' }] : []),
       { key: 'network', label: 'Network' }, { key: 'pricing', label: 'Pricing' }, { key: 'messages', label: 'Texts & emails' }, ...(isAdmin ? [{ key: 'marketing', label: 'Marketing' }] : []),
       { key: 'settings', label: 'Rates & brand' }, ...(isAdmin ? [{ key: 'team', label: 'Team' }] : []),
     ];
@@ -4142,7 +4142,7 @@
     const draw = () => {
       const v = shell({ tabs, active: tab, onTab: go2, wide: tab === 'board', search: openSearch });
       if (tab !== 'inbox') inboxBadge();
-      ({ board: drawBoard, inbox: drawInbox, phone: drawPhone, trips: drawTrips, calendar: drawCalendar, quotes: drawQuotes, leads: drawLeads, flights: drawFlights, drivers: drawDrivers, fleet: drawFleet, incidents: drawIncidents, customers: drawCustomers, reports: drawReports, network: drawNetwork, pricing: drawPricing, messages: drawMessages, marketing: drawMarketing, settings: drawSettings, team: drawTeam })[tab](v);
+      ({ board: drawBoard, inbox: drawInbox, phone: drawPhone, trips: drawTrips, calendar: drawCalendar, quotes: drawQuotes, leads: drawLeads, flights: drawFlights, drivers: drawDrivers, fleet: drawFleet, incidents: drawIncidents, customers: drawCustomers, invoices: drawInvoices, reports: drawReports, network: drawNetwork, pricing: drawPricing, messages: drawMessages, marketing: drawMarketing, settings: drawSettings, team: drawTeam })[tab](v);
     };
     // Quick search --------------------------------------------------------------
     // One box for trips (ref, passenger, phone, address, flight), customers,
@@ -4168,7 +4168,7 @@
       if (P.pay) sub('drivers', 'Driver pay', 'payroll payouts', () => { driverSub = 'pay'; });
       sub('customers', 'Travel agents', 'commission bookers', () => { custSub = 'agents'; });
       sub('customers', 'Company accounts', 'business corporate net 30', () => { custSub = 'accounts'; });
-      if (P.customers) sub('customers', 'Invoices', 'billing monthly', () => { custSub = 'invoices'; });
+      if (P.customers) sub('invoices', 'Invoices', 'billing monthly paid unpaid', () => {});
       for (const [k, l, kw] of [['board', 'Trip board', 'post city'], ['partners', 'Find operators', 'directory map companies'], ['messages', 'Network messages', 'partner chat'], ['balances', 'Network balances', 'owe settle'], ['auto', 'Auto farm-out', 'partners automatic'], ['settings', 'Network settings', 'cities airports coverage']]) sub('network', l, kw, () => { netState.sub = k; });
       const sec = (tabKey, label, kw) => { if (has(tabKey)) out.push({ label, where: (tabs.find((t) => t.key === tabKey) || {}).label, kw, go: () => jumpTo(tabKey, label) }); };
       for (const [l, kw] of [['Brand', 'color name'], ['Logo', 'upload picture'], ['Your booking page', 'link website book'], ['Rates', 'base fare per mile hourly'], ['Rates by vehicle', 'base fare per mile hourly minimum'], ['Cancellation, waiting and no-shows', 'cancel fee wait time'], ['Booking terms', 'policy terms'], ['How customers pay', 'cash card office payment'], ['Card payments', 'stripe card']]) sec('settings', l, kw);
@@ -6785,17 +6785,32 @@
         });
       }; });
     }
+    // Every invoice in one place: sent, paid and not paid (Dawit 2026-12-28).
+    let invFilter = 'all', invQuery = '';
     async function invoiceList(host, redraw) {
       let list;
       try { list = await api('dispatch.invoices'); } catch (e) { return showErr(host, e); }
-      const open = list.filter((i) => i.status === 'open');
-      host.innerHTML = `<div class="pagehead"><div class="stack" style="gap:4px"><h1>Invoices</h1><p class="muted">Monthly invoices to company accounts. Create them from an account; mark them paid when the money arrives.</p></div></div>
-        <div class="tiles" style="margin-bottom:14px"><div class="tile"><span class="label">Open</span><b class="num">${money(open.reduce((s2, i) => s2 + i.total, 0))}</b></div><div class="tile"><span class="label">Overdue</span><b class="num ${open.some((i) => i.overdue) ? 'bad' : ''}">${money(open.filter((i) => i.overdue).reduce((s2, i) => s2 + i.total, 0))}</b></div><div class="tile"><span class="label">Paid (all time)</span><b class="num">${money(list.filter((i) => i.status === 'paid').reduce((s2, i) => s2 + i.total, 0))}</b></div></div>
-        <div class="tablewrap"><table><thead><tr><th>Number</th><th>Account</th><th>Issued</th><th>Due</th><th class="r">Trips</th><th class="r">Total</th><th>Status</th></tr></thead><tbody>
-        ${list.map((i) => `<tr class="click" data-inv="${i.id}"><td class="mono">${esc(i.number)}</td><td>${esc(i.accountName)}</td><td class="small">${esc(fmtDate(i.issuedAt))}</td><td class="small">${esc(fmtDate(i.dueAt))}</td><td class="r num">${i.lines.length}</td><td class="r num">${money(i.total)}</td><td>${invPill(i)}</td></tr>`).join('') || '<tr><td colspan="7" class="faint">No invoices yet. Open a company account to create one.</td></tr>'}
-        </tbody></table></div>`;
+      const live = list.filter((i) => i.status !== 'void');
+      const sets = { all: live, unpaid: live.filter((i) => i.status === 'open'), paid: live.filter((i) => i.status === 'paid'), overdue: live.filter((i) => i.status === 'open' && i.overdue), void: list.filter((i) => i.status === 'void') };
+      const sum = (a) => a.reduce((s2, i) => s2 + i.total, 0);
+      const names = { all: 'All', unpaid: 'Not paid', paid: 'Paid', overdue: 'Overdue', void: 'Void' };
+      if (!sets[invFilter]) invFilter = 'all';
+      const q = invQuery.trim().toLowerCase();
+      const rows = sets[invFilter].filter((i) => !q || [i.number, i.accountName, i.sentTo, (i.billTo && i.billTo.email) || '', ...i.lines.map((l) => `${l.ref} ${l.passenger || ''}`)].join(' ').toLowerCase().includes(q))
+        .sort((a, b) => String(b.issuedAt).localeCompare(String(a.issuedAt)));
+      host.innerHTML = `<div class="pagehead"><div class="stack" style="gap:4px"><h1>Invoices</h1><p class="muted">Every invoice you made, in one list: sent, paid and not paid. Click an invoice to open it, send it again, mark it paid or print it.</p></div></div>
+        <div class="tiles" style="margin-bottom:14px"><div class="tile"><span class="label">Not paid (${sets.unpaid.length})</span><b class="num">${money(sum(sets.unpaid))}</b></div><div class="tile"><span class="label">Overdue (${sets.overdue.length})</span><b class="num ${sets.overdue.length ? 'bad' : ''}">${money(sum(sets.overdue))}</b></div><div class="tile"><span class="label">Paid, all time (${sets.paid.length})</span><b class="num">${money(sum(sets.paid))}</b></div></div>
+        <div class="spread" style="margin-bottom:10px;gap:10px;flex-wrap:wrap"><div class="subtabs" style="margin:0">${Object.keys(names).map((k) => `<button type="button" data-invf="${k}" aria-pressed="${k === invFilter}">${names[k]} ${sets[k].length}</button>`).join('')}</div>
+          <input id="inv-q" type="search" placeholder="Search name, invoice or ride number" value="${esc(invQuery)}" style="max-width:300px"></div>
+        <div class="tablewrap"><table><thead><tr><th>Number</th><th>Bill to</th><th>Issued</th><th>Sent</th><th>Due</th><th>Paid</th><th class="r">Rides</th><th class="r">Total</th><th>Status</th></tr></thead><tbody>
+        ${rows.map((i) => `<tr class="click" data-inv="${i.id}"><td class="mono">${esc(i.number)}</td><td>${esc(i.accountName)}</td><td class="small">${esc(fmtDate(i.issuedAt))}</td><td class="small">${i.sentAt ? `${esc(fmtDate(i.sentAt))}<br><span class="faint">${esc(i.sentTo || '')}</span>` : '<span class="faint">Not sent</span>'}</td><td class="small">${esc(fmtDate(i.dueAt))}</td><td class="small">${i.paidAt ? `${esc(fmtDate(i.paidAt))}${i.paidBy ? `<br><span class="faint">${esc(i.paidBy)}</span>` : ''}` : ''}</td><td class="r num">${i.lines.length}</td><td class="r num">${money(i.total)}</td><td>${invPill(i)}</td></tr>`).join('') || `<tr><td colspan="9" class="faint">${list.length ? 'No invoices in this list.' : 'No invoices yet. Tick rides on the Trips page and press Make one invoice, or open a company account.'}</td></tr>`}
+        </tbody></table></div>${rows.length ? `<p class="small faint" style="margin-top:8px">${rows.length} invoice${rows.length === 1 ? '' : 's'}, ${money(sum(rows))} in this list.</p>` : ''}`;
       $$('[data-inv]', host).forEach((r) => { r.onclick = () => invoiceModal(r.dataset.inv, redraw); });
+      $$('[data-invf]', host).forEach((b) => { b.onclick = () => { invFilter = b.dataset.invf; invoiceList(host, redraw); }; });
+      const qi = $('#inv-q', host);
+      qi.oninput = () => { invQuery = qi.value; clearTimeout(qi._t); qi._t = setTimeout(async () => { await invoiceList(host, redraw); const n = $('#inv-q', host); if (n) { n.focus(); n.setSelectionRange(n.value.length, n.value.length); } }, 350); };
     }
+    const drawInvoices = (v) => invoiceList(v, () => drawInvoices(v));
     // Travel agents who book for their clients, and the commission they earn.
     async function agentList(v, redraw) {
       let d;
