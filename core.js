@@ -6857,7 +6857,7 @@
       syncInvoice(inv);
       const overdueDays = inv.status === 'open' ? Math.floor((now().getTime() - new Date(inv.dueAt).getTime()) / 86400e3) : 0;
       const c = findCompany(inv.companyId);
-      return { ...clone(inv), payToken: undefined, payUrl: inv.status === 'open' && c && cardsOn(c) ? invPayUrl(c, inv) : '', overdue: overdueDays > 0, overdueDays: Math.max(0, overdueDays), accountName: (inv.billTo && inv.billTo.name) || (db.accounts.find((x) => x.id === inv.accountId) || {}).name || '' };
+      return { ...clone(inv), payToken: undefined, payUrl: inv.status === 'open' && c && cardsOn(c) ? invPayUrl(c, inv) : '', overdue: overdueDays > 0, overdueDays: Math.max(0, overdueDays), accountName: (inv.billTo && inv.billTo.name) || (db.accounts.find((x) => x.id === inv.accountId) || {}).name || '', phone: invPhone(inv) };
     };
     function accountSummary(a) {
       const ub = unbilled(a);
@@ -7085,6 +7085,26 @@
     }
     // The pay-online link for an invoice (#inv.<token>): no login needed.
     const invPayUrl = (c, inv) => { if (!inv.payToken) inv.payToken = randomId(12); return `${linkBase(c)}#inv.${inv.payToken}`; };
+    // The mobile to text an invoice to: the one the office typed last, or the passenger's on its first ride.
+    const invPhone = (inv) => (inv.billTo && inv.billTo.phone) || inv.textTo || ((db.trips.find((t) => (inv.lines || []).some((l) => l.tripId === t.id) && t.passengerPhone) || {}).passengerPhone) || '';
+    // The invoice as a short text with the pay link, when the customer asks for it by text (Dawit 2026-12-28).
+    // Their request is the consent for this one text. A number that texted STOP gets nothing.
+    function textInvoice(c, acc, inv, phone, by) {
+      syncInvoice(inv);
+      const to = str(phone, 30).trim() || invPhone(inv);
+      if (phoneKey(to).length !== 10) fail('Enter a 10-digit mobile number to text the invoice to.');
+      if ((db.smsOptOut || {})[phoneKey(to)]) fail('This number texted STOP, so texts to it are off. Send the invoice by email instead.');
+      const who = (inv.billTo && inv.billTo.name) || (acc && acc.name) || '';
+      const refs = inv.extra ? '' : [...new Set(inv.lines.map((l) => l.ref))].join(', ');
+      const first = db.trips.find((t) => inv.lines.some((l) => l.tripId === t.id));
+      const payLine = inv.status === 'paid' ? 'Paid. Thank you.' : acc && acc.directDeposit ? 'Payment: direct deposit.' : cardsOn(c) ? `Pay here: ${invPayUrl(c, inv)}` : 'Not paid yet.';
+      const body = [`${c.name}:`, `Invoice ${inv.number}`, who ? `For: ${who}` : '', refs ? `Ride${inv.lines.length === 1 ? '' : 's'}: ${refs}` : `For ${extraWhat(inv)}`, `Total: $${money(inv.total)}`, payLine, c.phone ? `Questions? Call ${c.phone}.` : ''].filter(Boolean).join('\n');
+      db.messages.unshift({ id: id('msg'), companyId: c.id, tripId: first ? first.id : null, ref: inv.number, at: now().toISOString(), recipient: to, channel: 'sms', kind: 'invoice_text', body, reply: true });
+      inv.textTo = to; inv.textAt = now().toISOString();
+      if (inv.billTo) inv.billTo.phone = to;
+      for (const t of db.trips) if (inv.lines.some((l) => l.tripId === t.id)) log(t, 'invoice', by, `Invoice ${inv.number} texted to ${to}`);
+      return true;
+    }
     function sendInvoice(c, acc, inv, toEmail, reminder) {
       syncInvoice(inv);
       const to = toEmail || (inv.billTo && inv.billTo.email) || (acc && (acc.billingEmail || (db.users.find((u) => u.accountId === acc.id) || {}).email));
@@ -7161,6 +7181,11 @@
         const to = str(a.to, 120).trim().toLowerCase();
         if (to && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) fail('Enter a valid email.');
         if (!sendInvoice(ctx.company, acc, inv, to)) fail(`${(inv.billTo && inv.billTo.name) || (acc && acc.name) || 'This customer'} has no email. Add one first.`);
+        // A new email the office typed becomes this invoice's email, so the automatic reminder goes there too (Dawit 2026-12-28).
+        if (to && inv.billTo && inv.billTo.email !== to) { inv.billTo.emailBefore = inv.billTo.email || ''; inv.billTo.email = to; }
+      } else if (a.action === 'text') {
+        if (inv.status === 'void') fail('This invoice is void.');
+        textInvoice(ctx.company, acc, inv, a.phone, ctx.user.name);
       } else fail('Unknown action.');
       return invView(inv);
     });
