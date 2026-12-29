@@ -6838,7 +6838,23 @@
     // Corporate accounts and invoices
     const ownAccount = (ctx, aid) => { const a = findAccount(ctx.company, aid); if (!a) fail('Account not found.', 404); return a; };
     const unbilled = (a) => db.trips.filter((t) => t.accountId === a.id && t.status === 'completed' && !t.invoiceId && t.payment.status !== 'paid');
+    // An unpaid invoice follows its rides: when the office or the customer changes a
+    // ride's time, name, addresses or vehicle, the invoice shows the new details the
+    // next time it is opened or sent (Dawit 2026-12-28). Amounts stay as invoiced.
+    // A paid or void invoice is a closed record and never changes.
+    function syncInvoice(inv) {
+      if (!inv || inv.status !== 'open' || inv.extra) return false;
+      let changed = false;
+      for (const l of inv.lines || []) {
+        const t = l.tripId && db.trips.find((x) => x.id === l.tripId);
+        if (!t || t.invoiceId !== inv.id) continue;
+        const next = { date: t.pickupAt, passenger: t.passengerName, route: t.dropoff ? `${t.pickup} to ${t.dropoff}` : `${t.pickup} (${t.hours} h)`, vehicle: t.vehicleType };
+        for (const k of Object.keys(next)) if (next[k] != null && l[k] !== next[k]) { l[k] = next[k]; changed = true; }
+      }
+      return changed;
+    }
     const invView = (inv) => {
+      syncInvoice(inv);
       const overdueDays = inv.status === 'open' ? Math.floor((now().getTime() - new Date(inv.dueAt).getTime()) / 86400e3) : 0;
       const c = findCompany(inv.companyId);
       return { ...clone(inv), payToken: undefined, payUrl: inv.status === 'open' && c && cardsOn(c) ? invPayUrl(c, inv) : '', overdue: overdueDays > 0, overdueDays: Math.max(0, overdueDays), accountName: (inv.billTo && inv.billTo.name) || (db.accounts.find((x) => x.id === inv.accountId) || {}).name || '' };
@@ -7070,6 +7086,7 @@
     // The pay-online link for an invoice (#inv.<token>): no login needed.
     const invPayUrl = (c, inv) => { if (!inv.payToken) inv.payToken = randomId(12); return `${linkBase(c)}#inv.${inv.payToken}`; };
     function sendInvoice(c, acc, inv, toEmail, reminder) {
+      syncInvoice(inv);
       const to = toEmail || (inv.billTo && inv.billTo.email) || (acc && (acc.billingEmail || (db.users.find((u) => u.accountId === acc.id) || {}).email));
       if (!to) return false;
       const who = (inv.billTo && inv.billTo.name) || (acc && acc.name) || '';
@@ -7214,6 +7231,7 @@
     // The customer's pay page for an invoice.
     const invByPayToken = (tok) => { const inv = str(tok, 40) && db.clientInvoices.find((x) => x.payToken === str(tok, 40)); if (!inv || inv.status === 'void') fail('This invoice link is not valid.', 404); return inv; };
     const invPayPage = (inv) => {
+      syncInvoice(inv);
       const c = findCompany(inv.companyId), acc = inv.accountId && db.accounts.find((x) => x.id === inv.accountId);
       return { company: pubCompany(c), invoice: { extra: !!inv.extra, what: inv.extra ? extraWhat(inv) : '', note: inv.note || '', number: inv.number, status: inv.status, total: inv.total, issuedAt: inv.issuedAt, dueAt: inv.dueAt, terms: inv.terms, paidAt: inv.paidAt, billTo: (inv.billTo && inv.billTo.name) || (acc && acc.name) || '',
         lines: inv.lines.map((l) => ({ ref: l.ref, date: fmtLocal(l.date, c, true), passenger: l.passenger, route: l.route, vehicle: l.vehicle, amount: l.amount })) }, canPay: inv.status === 'open' && cardsOn(c) };
