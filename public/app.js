@@ -6780,6 +6780,17 @@
       $$('[data-ia]', m).forEach((b) => { b.onclick = () => {
         if (b.dataset.ia === 'void' && !b.dataset.armed) { b.dataset.armed = '1'; b.textContent = 'Click again to void'; return; }
         if (b.dataset.ia === 'chargecard' && !b.dataset.armed) { b.dataset.armed = '1'; b.textContent = `Click again to charge ${money(i.total)}`; return; }
+        // Sending an invoice a second time asks first (Dawit 2026-12-28).
+        if (((b.dataset.ia === 'send' && i.sentAt) || (b.dataset.ia === 'text' && i.textAt)) && !b.dataset.armed) {
+          const to = (b.dataset.ia === 'send' ? ($('#inv-to', m) || {}).value : ($('#inv-phone', m) || {}).value) || '';
+          const was = b.textContent; b.dataset.armed = '1'; b.classList.add('danger'); b.textContent = 'Yes, send it again';
+          let ask = $('#inv-ask', m); if (!ask) { ask = document.createElement('div'); ask.id = 'inv-ask'; ask.className = 'note warn'; ask.style.marginTop = '10px'; $('#inv-sendbox', m).appendChild(ask); }
+          ask.innerHTML = `Are you sure you want to send invoice ${esc(i.number)} again${to ? ` to <b>${esc(to)}</b>` : ''}? The customer already has it. <button class="linkbtn" type="button" id="inv-ask-no">No, cancel</button>`;
+          const off = () => { delete b.dataset.armed; b.classList.remove('danger'); b.textContent = was; ask.remove(); };
+          $('#inv-ask-no', ask).onclick = off; b._off = setTimeout(off, 15000);
+          return;
+        }
+        clearTimeout(b._off);
         busy(b, async () => {
           try {
             const r = await api('dispatch.invoiceAction', { id: iid, action: b.dataset.ia, method: ($('#inv-method', m) || {}).value, to: b.dataset.ia === 'send' ? ($('#inv-to', m) || {}).value : undefined, phone: b.dataset.ia === 'text' ? ($('#inv-phone', m) || {}).value : undefined });
