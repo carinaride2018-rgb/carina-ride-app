@@ -648,7 +648,7 @@
       lines.push({ label: `${hours} hours × $${money(perHr)}/hr (${type})${lock ? `, your locked rate since ${lock.ref}` : ''}`, amount: round2(fare), kind: 'fare' });
       if (hours > booked) lines.push({ label: `Changed from ${booked} to ${hours} hours: ${miles} mi trip, ${perHrMi} mi per hour included`, amount: null, kind: 'note' });
     } else {
-      const flat = flatFor(company, b, type);
+      const flat = ctx.noFlat ? null : flatFor(company, b, type);
       if (lock) {
         fare = lock.fare;
         lines.push({ label: `Your locked price for this ride (since ${lock.ref}) (${type})`, amount: round2(fare), kind: 'fare', flat: !!lock.flat, locked: true });
@@ -765,7 +765,15 @@
     let credit = 0;
     if (ctx.creditMax > 0 && total > 0) { credit = round2(Math.min(total, ctx.creditMax)); total = round2(total - credit); lines.push({ label: 'Your ride credit', amount: -credit, kind: 'credit' }); }
     if (custom) return { service, vehicleType: type, hours: billHours, miles, minutes: route.minutes, lines, locked: lock ? lock.ref : null, fare: custom.fare, surcharges: 0, addons: 0, discounts: 0, subtotal: custom.fare, gratuity: custom.gratuity, tax: 0, extras: 0, adjustment: 0, credit, total, promoError: ctx.promoError || null };
-    return { service, vehicleType: type, hours: billHours, miles, minutes: route.minutes, lines, locked: lock ? lock.ref : null, fare, surcharges: round2(surcharges), addons: round2(addons), discounts: round2(discounts), subtotal, gratuity, tax, extras, adjustment: adj, credit, total, promoError: ctx.promoError || null };
+    // Flat rate (Dawit 2026-12-30): show the customer what the same ride costs at
+    // the normal rates, so they see the discount. Only when the flat price is lower.
+    let regular = null, saved = 0;
+    if (isFlat && !lock && !ctx.noFlat) {
+      const reg = quote(company, b, { ...ctx, noFlat: true, creditMax: 0 });
+      const diff = round2(reg.total - (total + credit));
+      if (diff >= 1) { regular = reg.total; saved = diff; }
+    }
+    return { service, vehicleType: type, hours: billHours, miles, minutes: route.minutes, lines, locked: lock ? lock.ref : null, fare, surcharges: round2(surcharges), addons: round2(addons), discounts: round2(discounts), subtotal, gratuity, tax, extras, adjustment: adj, credit, total, promoError: ctx.promoError || null, ...(regular ? { regular, saved } : {}) };
   }
 
   // ---- Factory --------------------------------------------------------------
