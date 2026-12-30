@@ -1235,3 +1235,20 @@ html.embed main#view { padding-top: 12px; }
 /* Rider rewards progress bar (My trips) */
 .rwbar { height: 8px; border-radius: 99px; background: var(--line, #e5e5e5); overflow: hidden; }
 .rwbar > span { display: block; height: 100%; background: var(--brand, #b8902f); border-radius: 99px; }
+
+/* Live Google rating on the booking page */
+.gbadge { display: flex; align-items: center; gap: 12px; max-width: 680px; margin: 0 0 12px; padding: 10px 16px; border: 1px solid var(--line); border-radius: 14px; background: #fff; color: #000; text-decoration: none; }
+.gbadge[hidden] { display: none; }
+a.gbadge[href]:hover { background: var(--surface-2); }
+.gb-g { flex: none; width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; font: 700 20px/1 Arial, sans-serif; color: #fff; background: conic-gradient(#ea4335 0 25%, #fbbc05 0 50%, #34a853 0 75%, #4285f4 0); }
+.gb-body { display: flex; flex-direction: column; gap: 2px; }
+.gb-top { display: flex; align-items: center; gap: 8px; }
+.gb-num { font-size: 26px; line-height: 1; color: #202124; }
+.gb-stars { position: relative; display: inline-block; font-size: 24px; line-height: 1; letter-spacing: 2px; white-space: nowrap; }
+.gb-off { color: #dadce0; }
+.gb-on { position: absolute; left: 0; top: 0; overflow: hidden; color: #fbbc04; }
+.gb-count { font-size: 14px; color: #3c4043; }
+@media (min-width: 1100px) {
+  main#view { position: relative; }
+  .gbadge { position: absolute; left: 736px; width: 300px; margin: 0; padding: 16px 20px; }
+}

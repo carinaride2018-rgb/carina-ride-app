@@ -337,6 +337,39 @@ function createProviders(rawEnv, opts) {
     }
   }
 
+  // A business's Google rating and review count, for its booking page.
+  // `place` is a Place ID (ChIJ...) or a name to search for; `phone` picks the
+  // right listing when a search finds several.
+  async function rating(place, phone, center) {
+    const q = String(place || '').trim();
+    if (!q) return null;
+    const fields = 'id,displayName,rating,userRatingCount,googleMapsUri,nationalPhoneNumber,internationalPhoneNumber';
+    const pick = (p) => p && p.rating != null ? { placeId: p.id || '', name: (p.displayName && p.displayName.text) || '', rating: Number(p.rating), count: Number(p.userRatingCount) || 0, url: p.googleMapsUri || '' } : null;
+    try {
+      if (/^ChIJ[\w-]{10,}$/.test(q)) {
+        const r = await request('GET', `${url('GOOGLE_PLACES', 'https://places.googleapis.com')}/v1/places/${encodeURIComponent(q)}`, {
+          headers: { 'X-Goog-Api-Key': env.GOOGLE_MAPS_API_KEY, 'X-Goog-FieldMask': fields }, timeoutMs: 6000,
+        });
+        return pick(r);
+      }
+      const r = await request('POST', `${url('GOOGLE_PLACES', 'https://places.googleapis.com')}/v1/places:searchText`, {
+        headers: { 'X-Goog-Api-Key': env.GOOGLE_MAPS_API_KEY, 'X-Goog-FieldMask': fields.split(',').map((f) => `places.${f}`).join(',') },
+        body: { textQuery: q, maxResultCount: 5, ...(center ? { locationBias: { circle: { center: { latitude: center.lat, longitude: center.lng }, radius: 50000 } } } : {}) },
+        timeoutMs: 6000,
+      });
+      const list = (r && r.places) || [];
+      const digits = (x) => String(x || '').replace(/\D/g, '').slice(-10);
+      const ph = digits(phone);
+      const word = q.toLowerCase().split(/\s+/).find((w) => w.length > 2) || '';
+      const hit = (ph.length === 10 && list.find((p) => digits(p.nationalPhoneNumber) === ph || digits(p.internationalPhoneNumber) === ph))
+        || list.find((p) => word && ((p.displayName && p.displayName.text) || '').toLowerCase().includes(word));
+      return pick(hit);
+    } catch (e) {
+      log(`rating "${q}" failed: ${e.message}`);
+      return undefined; // try again later
+    }
+  }
+
   // ---- Flights ---------------------------------------------------------------
 
   // flight code -> { at, from, to, list: [AeroAPI flights], error }
@@ -483,7 +516,7 @@ function createProviders(rawEnv, opts) {
 
   return {
     on, deliver, e164, verifyTwilio, smsStatus,
-    route, warmRoutes, geo, warmGeo, places, loadRoutes, saveRoutes,
+    route, warmRoutes, geo, warmGeo, places, rating, loadRoutes, saveRoutes,
     // A browser key (restricted to your site) for drawing Google maps; never the server key.
     mapsKey: env.GOOGLE_MAPS_BROWSER_KEY || '',
     flightHook, prefetchFlights, pollFlights,

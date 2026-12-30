@@ -2807,6 +2807,7 @@
         <div class="bh-phone">${info.company.phone ? `<a href="tel:${esc(info.company.phone)}">${esc(fmtPhone(info.company.phone))}</a>` : ''}${signedHere ? ` · Signed in as ${esc(session.user.name)} · <a href="#customer">My trips</a>` : ''}</div>
         ${signedHere ? '' : `<div class="bh-auth"><a class="btn sm" href="#login.${esc(slug)}">Log in</a><a class="btn sm brand" href="#signup.${esc(slug)}">Sign up</a></div>`}</div>
       ${info.company.aiPhone ? `<a class="aibox" href="tel:${esc(info.company.aiPhone)}"><span class="aibox-tag">AI agent</span><span class="aibox-text">Book, cancel or edit your bookings</span><b class="aibox-num">${esc(fmtPhone(info.company.aiPhone))}</b></a>` : ''}
+      ${info.company.gReviews ? `<a class="gbadge" id="bk-greviews" hidden target="_blank" rel="noopener"></a>` : ''}
       ${info.company.house ? `<section class="hero-house"><h1>Unparalleled chauffeur-driven service, nationwide</h1><p>Late-model cars and professional chauffeurs in cities across the US. See the price first. Enter the pickup time in the pickup city's local time.</p></section>` : ''}
       <div class="morelinks"><a class="eventlink" href="#request.${esc(slug)}"><b>Book your event</b><span class="small">Weddings, proms, corporate events and groups</span></a>
       <a class="eventlink" href="${EMBED ? `${location.origin}/` : ``}#agent.${esc(slug)}" id="agent-link"${EMBED ? ` target="_blank" rel="noopener"` : ``}><b>Agent sign-up or login</b><span class="small">Travel agents earn commission on every ride</span></a></div>
@@ -2825,6 +2826,18 @@
         <div class="house-join"><b>Run a chauffeur company?</b> Join the LimoRelay network and receive rides in your city. <a class="btn sm brand" href="/">Become a member company</a></div>
       </section>` : ''}
       <div class="pgbackwrap"><button class="btn backdash" type="button" id="pg-back">&larr; Back</button></div>`;
+    // Live Google rating: the number, five yellow stars and the review count. Beside the form on a wide screen.
+    const gb = $('#bk-greviews', v);
+    if (gb) api('public.reviews', { slug }).then((r) => {
+      if (!r || r.rating == null || !gb.isConnected) return;
+      const pct = Math.max(0, Math.min(100, (r.rating / 5) * 100));
+      gb.innerHTML = `<span class="gb-g" aria-hidden="true">G</span><span class="gb-body"><span class="gb-top"><b class="gb-num">${r.rating.toFixed(1)}</b><span class="gb-stars" role="img" aria-label="${r.rating.toFixed(1)} out of 5 stars"><span class="gb-off">★★★★★</span><span class="gb-on" style="width:${pct}%">★★★★★</span></span></span><span class="gb-count">${Number(r.count).toLocaleString()} Google reviews</span></span>`;
+      if (r.url) gb.href = r.url; else gb.removeAttribute('href');
+      const place = () => { const ref = $('.aibox', v) || $('.morelinks', v); gb.style.top = ref ? `${ref.offsetTop}px` : ''; };
+      gb.hidden = false; place();
+      window.addEventListener('resize', place);
+      const img = $('.bh-banner, .bh-logo', v); if (img && !img.complete) img.addEventListener('load', place);
+    }).catch(() => {});
     // The phone app and an installed app have no browser back button: go back a screen, or to the company's staff page.
     $('#pg-back', v).onclick = () => { const staff = session && session.user && session.user.role !== 'customer'; if (history.length > 1) history.back(); else go(staff ? `team.${slug}` : signedHere ? 'customer' : 'signin'); };
     const pending = { booking: null };
@@ -7424,6 +7437,9 @@
               <span class="hint">Customers see your name in the address bar. After you save, add a CNAME record for this name where you bought the domain, pointing to <span class="mono">livery-9xtm.onrender.com</span>, and ask LimoRelay to turn it on.</span></label>
             <label class="field"><span>Google Ads conversion tag <span class="faint">(optional)</span></span><input id="rs-adstag" name="adsTag" class="mono" placeholder="AW-123456789/AbCdEfGh" value="${esc(s.company.adsTag || '')}" ${ro}>
               <span class="hint">From Google Ads: Goals → Conversions → your booking action → Tag setup (the send_to value). Each booking made on your booking page is then counted in Google Ads, with its fare.</span></label>
+            <label class="check"><input type="checkbox" name="gReviews" ${s.company.gReviews !== false ? 'checked' : ''} ${ro}> <span>Show my Google rating and number of reviews on my booking page</span></label>
+            <label class="field"><span>Your business name on Google <span class="faint">(optional)</span></span><input id="rs-gplace" name="gPlace" maxlength="120" placeholder="${esc(s.company.name)}" value="${esc(s.company.gPlace || '')}" ${ro}>
+              <span class="hint">Leave empty to use your company name. If the wrong business shows, type the exact name from Google Maps with the city, or its Place ID. The numbers update from Google every few hours.</span></label>
             <label class="field"><span>Google Analytics ID <span class="faint">(optional)</span></span><input id="rs-gatag" name="gaTag" class="mono" placeholder="G-ABC123DEF4" value="${esc(s.company.gaTag || '')}" ${ro}>
               <span class="hint">From Google Analytics: Admin → Data streams → your website → Measurement ID. Counts visits to your booking page, and each booking as a purchase with its fare.</span></label>
           </div>
@@ -7619,7 +7635,7 @@
         const policy = { editHours: f.pol_editHours, cancelHours: f.pol_cancelHours, cancelFeePct: f.pol_cancelFeePct, waitAirport: f.pol_waitAirport, waitOther: f.pol_waitOther, noShowFeePct: f.pol_noShowFeePct, chargeWhen: f.pol_chargeWhen, chargeHours: f.pol_chargeHours };
         await busy($('button[type=submit]', e.target), async () => {
           try {
-            const res = await api('dispatch.saveSettings', { name: f.name, color: f.color, pageStyle: f.pageStyle, tagline: f.tagline, domain: f.domain, adsTag: f.adsTag, gaTag: f.gaTag, phone: f.phone, email: f.email, rates, policy, terms: f.terms, payOptions: { card: !!f.payCard, cash: !!f.payCash }, payDeadline: !!f.payDeadline, watchReminders: f.watchName && f.watchPhone ? [{ name: f.watchName, phone: f.watchPhone, minutes: f.watchMin }] : [] });
+            const res = await api('dispatch.saveSettings', { name: f.name, color: f.color, pageStyle: f.pageStyle, tagline: f.tagline, domain: f.domain, adsTag: f.adsTag, gaTag: f.gaTag, gReviews: !!f.gReviews, gPlace: f.gPlace || '', phone: f.phone, email: f.email, rates, policy, terms: f.terms, payOptions: { card: !!f.payCard, cash: !!f.payCash }, payDeadline: !!f.payDeadline, watchReminders: f.watchName && f.watchPhone ? [{ name: f.watchName, phone: f.watchPhone, minutes: f.watchMin }] : [] });
             setSession({ ...session, company: { ...session.company, ...res.company } });
             toast('Saved.'); draw();
           } catch (err) { showErr($('#rs-err', v), err); }

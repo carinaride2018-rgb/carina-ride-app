@@ -46,7 +46,7 @@ if (BLANK && !fs.existsSync(DATA_FILE)) {
 const live = createProviders(process.env);
 if (live.on.maps) {
   live.loadRoutes(path.join(path.dirname(DATA_FILE), 'routes.json'));
-  setProviders({ route: live.route, places: live.places, geo: live.geo });
+  setProviders({ route: live.route, places: live.places, geo: live.geo, rating: live.rating });
 }
 if (live.on.flights) setProviders({ flight: live.flightHook });
 
