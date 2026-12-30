@@ -804,6 +804,13 @@ const server = http.createServer((req, res) => {
     coIconSvg(slug).then((svg) => { if (!svg) return send(res, 404, 'Not found', 'text/plain'); res.writeHead(200, { 'Content-Type': 'image/svg+xml', 'Cache-Control': 'public, max-age=86400', ...SECURITY_HEADERS }); res.end(svg); }).catch(() => send(res, 500, 'Error', 'text/plain'));
     return;
   }
+  // Google rating for a company's own website (widget.js). Public numbers, any site may read them.
+  if (url.pathname.startsWith('/rating/')) {
+    const slug = url.pathname.slice(8).replace(/\.json$/, '');
+    const out = (status, body) => { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'public, max-age=900', 'Access-Control-Allow-Origin': '*', ...SECURITY_HEADERS }); res.end(JSON.stringify(body)); };
+    core.call(null, 'public.reviews', { slug }).then((r) => out(200, r || { rating: null })).catch(() => out(404, { rating: null }));
+    return;
+  }
   if (url.pathname.startsWith('/logo/')) {
     const slug = url.pathname.slice(6).replace(/\.\w+$/, '');
     core.logo(slug).then((l) => { if (!l) return send(res, 404, 'Not found', 'text/plain'); res.writeHead(200, { 'Content-Type': l.type, 'Cache-Control': 'public, max-age=86400' }); res.end(l.buf); }).catch(() => send(res, 500, 'Error', 'text/plain'));
