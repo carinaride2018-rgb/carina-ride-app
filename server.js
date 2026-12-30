@@ -174,7 +174,7 @@ function pageHead(html, h) {
   return html
     .replace(/<title>[^<]*<\/title>/, `<title>${attr(h.title)}</title>`)
     .replace(/<meta name="description" content="[^"]*">/, `<meta name="description" content="${attr(h.desc)}">\n  ${tags}`)
-    .replace('<meta charset="utf-8">', `<meta charset="utf-8">${h.go ? `\n  <script>if(!location.hash)history.replaceState(null,'',${JSON.stringify(h.go)});</script>` : ''}`)
+    .replace('<meta charset="utf-8">', `<meta charset="utf-8">${h.go ? `\n  <script>if(!location.hash)history.replaceState(null,'',${JSON.stringify(h.go)}.replace('#',location.search+'#'));</script>` : ''}`)
     .replace('<div id="app"></div>', `<div id="app"></div>${h.noscript ? `\n  <noscript>${h.noscript}</noscript>` : ''}`);
 }
 const HOME_DESC = 'Limo booking and dispatch software with a network of chauffeur companies that send each other rides. Booking page, dispatch board, driver and passenger apps included. Free for every company.';
