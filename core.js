@@ -913,6 +913,7 @@
         { id: 'loc_tmobile', name: 'T-Mobile Park', words: 't-mobile park, tmobile park, 1250 1st ave s, 1250 first ave s, safeco field', pct: 40, active: true },
         { id: 'loc_pledge', name: 'Climate Pledge Arena', words: 'climate pledge, 334 1st ave n, 334 first ave n, key arena, keyarena', pct: 40, active: true }] : [];
       d.accounts = d.accounts || [];
+      d.expenses = d.expenses || [];
       d.leads = d.leads || [];
       d.prospects = d.prospects || [];
       // Earlier home-page requests become prospects in the Sales CRM, once.
@@ -2708,7 +2709,7 @@
       customers: { label: 'Customers, company accounts and invoices', on: true },
       drivers: { label: 'Drivers, cars and hours', on: true },
       pay: { label: 'Driver pay', on: true },
-      reports: { label: 'Reports and sales totals', on: false },
+      reports: { label: 'Reports, sales totals and Money (income and expenses)', on: false },
     };
     const PERM_OF = {};
     for (const [perm, names] of Object.entries({
@@ -2718,7 +2719,7 @@
       customers: ['dispatch.saveCustomer', 'dispatch.deleteCustomer', 'dispatch.sendCustomerLogin', 'dispatch.saveAccount', 'dispatch.accountBooker', 'dispatch.bizRequests', 'dispatch.reviewBiz', 'dispatch.createInvoice', 'dispatch.invoiceAction', 'dispatch.invoices', 'dispatch.invoice'],
       drivers: ['dispatch.saveDriver', 'dispatch.sendDriverLogin', 'dispatch.setDriverPhoto', 'dispatch.saveVehicle', 'dispatch.setVehiclePhoto', 'dispatch.addMaintenance', 'dispatch.deleteMaintenance'],
       pay: ['dispatch.payroll', 'dispatch.payrollMonths', 'dispatch.markPayout'],
-      reports: ['dispatch.reports'],
+      reports: ['dispatch.reports', 'dispatch.money', 'dispatch.saveMoney', 'dispatch.deleteMoney', 'dispatch.stopMoney', 'dispatch.moneySettings'],
     })) for (const n of names) PERM_OF[n] = perm;
     function staffPerms(u) {
       const out = {};
@@ -7667,6 +7668,145 @@
         }),
       };
     });
+    // ---- Money: income and expenses (Dawit 2026-12-30) ------------------------
+    // Income comes from completed rides by itself. The office adds what the app
+    // can't see: fuel, insurance, car payments, rent, cash jobs. Driver pay,
+    // partner payouts, the Fleet service log and card fees are counted for them
+    // (each can be switched off so nothing is counted twice).
+    const MONEY_IN = ['Rides paid outside the app', 'Affiliate payment', 'Tips', 'Refund received', 'Other income'];
+    const MONEY_OUT = ['Fuel', 'Insurance', 'Vehicle payment or lease', 'Repairs and maintenance', 'Car wash and detailing', 'Tolls and parking', 'Airport fees', 'Driver pay (not in the app)', 'Office rent', 'Phone and internet', 'Software', 'Marketing and ads', 'Licenses and permits', 'Bank and card fees', 'Meals', 'Taxes', 'Other expense'];
+    const MONEY_PAID_WITH = ['Card', 'Cash', 'Bank transfer', 'Check', 'Zelle', 'Other'];
+    const DEFAULT_BOOKS = { driverPay: true, partners: true, maintenance: true, cardFees: true, cardPct: 2.9, cardFixed: 0.3 };
+    const booksOf = (c) => ({ ...DEFAULT_BOOKS, ...(c.books || {}) });
+    // The days in from..to that a money entry falls on: once, or the same day every month.
+    function moneyDates(e, from, to) {
+      if (e.repeat !== 'monthly') return e.date >= from && e.date <= to ? [e.date] : [];
+      const out = [], day = +e.date.slice(8, 10), end = e.until && e.until < to ? e.until : to;
+      let y = +e.date.slice(0, 4), m = +e.date.slice(5, 7);
+      for (let i = 0; i < 1200; i++) {
+        const last = new Date(Date.UTC(y, m, 0)).getUTCDate();
+        const d = `${y}-${String(m).padStart(2, '0')}-${String(Math.min(day, last)).padStart(2, '0')}`;
+        if (d > end) break;
+        if (d >= from) out.push(d);
+        m++; if (m > 12) { m = 1; y++; }
+      }
+      return out;
+    }
+    function moneyView(e) {
+      const v = e.vehicleId && findVehicle(e.vehicleId);
+      return { ...clone(e), vehicle: v ? v.name : '' };
+    }
+    def('dispatch.money', STAFF, false, (ctx, a) => {
+      const c = ctx.company, tz = c.timezone, B = booksOf(c);
+      const today = localParts(now().toISOString(), tz).date;
+      const from = dateOk(a.from) ? a.from : today.slice(0, 8) + '01';
+      const to = dateOk(a.to) ? a.to : today;
+      if (to < from) fail('The end date must be on or after the start date.');
+      if ((Date.parse(to) - Date.parse(from)) / 86400e3 > 3700) fail('Choose a range of up to 10 years.');
+      const dayOf = (iso) => localParts(iso, tz).date;
+      const lines = [];
+      const add = (date, type, category, amount, label, extra) => { amount = round2(amount); if (amount) lines.push({ date, type, category, amount, label, ...extra }); };
+      const trips = db.trips.filter((t) => t.companyId === c.id && (() => { const d = dayOf(t.pickupAt); return d >= from && d <= to; })());
+      for (const t of trips) {
+        const d = dayOf(t.pickupAt), who = t.passengerName || 'Walk-in';
+        if (t.status === 'completed') {
+          add(d, 'income', 'Rides', t.price.total, `${t.ref} · ${who}`, { auto: true, vehicleId: t.vehicleId || '', ref: t.ref });
+          if (B.partners && t.farmout && t.farmout.rate) add(d, 'expense', 'Paid to partners', t.farmout.rate, `${t.ref} · ${t.farmout.toName || 'Partner'}`, { auto: true, ref: t.ref });
+          const u = t.driverId && findUser(t.driverId);
+          if (B.driverPay && u) add(d, 'expense', 'Driver pay', driverPay(u, [t]).total, `${t.ref} · ${u.name}`, { auto: true, vehicleId: t.vehicleId || '', ref: t.ref, driver: u.name });
+        } else if (t.status === 'cancelled') {
+          const fee = t.noShow ? t.noShow.fee || 0 : t.cancelFee || 0;
+          if (fee > 0) add(d, 'income', 'Cancellation and no-show fees', fee, `${t.ref} · ${who}`, { auto: true, ref: t.ref });
+        }
+        if (B.cardFees && t.payment && t.payment.status === 'paid' && /card/.test(t.payment.method || '')) {
+          const paid = t.status === 'completed' ? t.price.total : t.status === 'cancelled' ? (t.noShow ? t.noShow.fee || 0 : t.cancelFee || 0) : 0;
+          if (paid > 0) add(d, 'expense', 'Card fees (estimate)', paid * B.cardPct / 100 + B.cardFixed, `${t.ref} · ${who}`, { auto: true, ref: t.ref });
+        }
+      }
+      if (B.maintenance) for (const m of db.maintenance) {
+        if (m.companyId !== c.id || !(m.cost > 0) || m.date < from || m.date > to) continue;
+        const v = findVehicle(m.vehicleId);
+        add(m.date, 'expense', 'Repairs and maintenance', m.cost, `${m.kind}${v ? ' · ' + v.name : ''}${m.vendor ? ' · ' + m.vendor : ''} (Fleet service log)`, { auto: true, vehicleId: m.vehicleId });
+      }
+      const entries = [];
+      for (const e of db.expenses) {
+        if (e.companyId !== c.id) continue;
+        for (const d of moneyDates(e, from, to)) {
+          add(d, e.type, e.category, e.amount, [e.vendor, e.note].filter(Boolean).join(' · ') || e.category, { entryId: e.id, vehicleId: e.vehicleId || '', paidWith: e.paidWith || '' });
+          entries.push({ ...moneyView(e), on: d });
+        }
+      }
+      lines.sort((x, y) => x.date.localeCompare(y.date) || x.type.localeCompare(y.type));
+      const sum = (arr) => round2(arr.reduce((s, l) => s + l.amount, 0));
+      const group = (type) => {
+        const m = new Map();
+        for (const l of lines) { if (l.type !== type) continue; const r = m.get(l.category) || { category: l.category, amount: 0, n: 0, auto: !!l.auto }; r.amount = round2(r.amount + l.amount); r.n++; if (!l.auto) r.auto = false; m.set(l.category, r); }
+        return [...m.values()].sort((x, y) => y.amount - x.amount);
+      };
+      const income = sum(lines.filter((l) => l.type === 'income')), expenses = sum(lines.filter((l) => l.type === 'expense'));
+      const months = [];
+      for (let y = +from.slice(0, 4), mo = +from.slice(5, 7); `${y}-${String(mo).padStart(2, '0')}` <= to.slice(0, 7); mo === 12 ? (mo = 1, y++) : mo++) months.push({ month: `${y}-${String(mo).padStart(2, '0')}`, income: 0, expenses: 0, profit: 0 });
+      const mIdx = Object.fromEntries(months.map((x, i) => [x.month, i]));
+      for (const l of lines) { const r = months[mIdx[l.date.slice(0, 7)]]; if (r) r[l.type === 'income' ? 'income' : 'expenses'] = round2(r[l.type === 'income' ? 'income' : 'expenses'] + l.amount); }
+      for (const r of months) r.profit = round2(r.income - r.expenses);
+      const vehicles = db.vehicles.filter((v) => v.companyId === c.id).map((v) => {
+        const mine = lines.filter((l) => l.vehicleId === v.id);
+        const inc = sum(mine.filter((l) => l.type === 'income')), exp = sum(mine.filter((l) => l.type === 'expense'));
+        return { id: v.id, name: v.name, type: v.type, retired: v.status === 'retired', income: inc, expenses: exp, profit: round2(inc - exp) };
+      }).filter((v) => !v.retired || v.income || v.expenses).sort((x, y) => y.profit - x.profit);
+      return {
+        from, to, timezone: tz,
+        totals: { income, expenses, profit: round2(income - expenses), margin: income ? Math.round((income - expenses) / income * 100) : null },
+        income: group('income'), expenses: group('expense'), months, vehicles,
+        entries: entries.sort((x, y) => y.on.localeCompare(x.on)),
+        monthly: db.expenses.filter((e) => e.companyId === c.id && e.repeat === 'monthly' && (!e.until || e.until >= today)).map(moneyView),
+        lines, books: B, kinds: { income: MONEY_IN, expense: MONEY_OUT, paidWith: MONEY_PAID_WITH },
+        cars: db.vehicles.filter((v) => v.companyId === c.id && v.status !== 'retired').sort(bySeats).map((v) => ({ id: v.id, name: v.name })),
+      };
+    });
+    def('dispatch.saveMoney', STAFF, true, (ctx, a) => {
+      const c = ctx.company;
+      const type = a.type === 'income' ? 'income' : 'expense';
+      const kinds = type === 'income' ? MONEY_IN : MONEY_OUT;
+      if (!dateOk(a.date)) fail('Choose the date.');
+      const amount = round2(num(a.amount, NaN));
+      if (!(amount > 0)) fail('Enter the amount, for example 45.50.');
+      if (amount > 10000000) fail('That amount is too large.');
+      if (!kinds.includes(a.category)) fail('Choose a category.');
+      if (a.vehicleId && !db.vehicles.some((v) => v.id === a.vehicleId && v.companyId === c.id)) fail('That car was not found.');
+      if (a.until && !dateOk(a.until)) fail('Use a real date for the last month.');
+      let e = a.id ? db.expenses.find((x) => x.id === a.id && x.companyId === c.id) : null;
+      if (a.id && !e) fail('Entry not found.', 404);
+      if (!e) { e = { id: id('mny'), companyId: c.id, createdAt: now().toISOString(), by: ctx.user.name }; db.expenses.push(e); }
+      Object.assign(e, {
+        type, date: a.date, amount, category: a.category, vendor: str(a.vendor, 80), note: str(a.note, 300),
+        vehicleId: a.vehicleId || '', paidWith: MONEY_PAID_WITH.includes(a.paidWith) ? a.paidWith : '',
+        repeat: a.repeat === 'monthly' ? 'monthly' : '', until: a.repeat === 'monthly' && a.until ? a.until : '',
+        updatedAt: now().toISOString(),
+      });
+      return moneyView(e);
+    });
+    def('dispatch.deleteMoney', STAFF, true, (ctx, a) => {
+      const i = db.expenses.findIndex((x) => x.id === a.id && x.companyId === ctx.company.id);
+      if (i < 0) fail('Entry not found.', 404);
+      db.expenses.splice(i, 1); return true;
+    });
+    // A monthly cost ends: it still counts up to and including the month given.
+    def('dispatch.stopMoney', STAFF, true, (ctx, a) => {
+      const e = db.expenses.find((x) => x.id === a.id && x.companyId === ctx.company.id);
+      if (!e) fail('Entry not found.', 404);
+      if (!dateOk(a.until)) fail('Choose the last month it counts.');
+      e.until = a.until < e.date ? e.date : a.until;
+      return moneyView(e);
+    });
+    def('dispatch.moneySettings', STAFF, true, (ctx, a) => {
+      const c = ctx.company, B = booksOf(c);
+      for (const k of ['driverPay', 'partners', 'maintenance', 'cardFees']) if (k in a) B[k] = !!a[k];
+      if ('cardPct' in a) { const p = num(a.cardPct, NaN); if (!(p >= 0 && p <= 10)) fail('Card fee percent must be between 0 and 10.'); B.cardPct = round2(p); }
+      if ('cardFixed' in a) { const f = num(a.cardFixed, NaN); if (!(f >= 0 && f <= 5)) fail('Card fee per payment must be between $0 and $5.'); B.cardFixed = round2(f); }
+      c.books = B;
+      return B;
+    });
     def('dispatch.vehicles', STAFF, false, (ctx) => db.vehicles.filter((v) => v.companyId === ctx.company.id).sort(bySeats).map((v) => ({ ...clone(v), ...vehicleStats(v) })));
     def('dispatch.vehicle', STAFF, false, (ctx, a) => {
       const v = ownVehicle(ctx, a.id);
@@ -8939,7 +9079,7 @@
     async function seedBlank() {
       const o = opts.owner || {};
       if (!o.email || !o.password) throw new Error('Set the owner email and password before the first start.');
-      db = { version: SCHEMA_VERSION, seq: {}, sample: false, companies: [], users: [], vehicles: [], trips: [], messages: [], invoices: [], maintenance: [], timeOff: [], payouts: [], farmouts: [], netMessages: [], netPosts: [], accounts: [], clientInvoices: [], quotes: [], sessions: {} };
+      db = { version: SCHEMA_VERSION, seq: {}, sample: false, companies: [], users: [], vehicles: [], trips: [], messages: [], invoices: [], maintenance: [], expenses: [], timeOff: [], payouts: [], farmouts: [], netMessages: [], netPosts: [], accounts: [], clientInvoices: [], quotes: [], sessions: {} };
       const u = { id: id('usr'), role: 'owner', companyId: null, name: str(o.name, 80) || 'Platform owner', email: str(o.email, 120).toLowerCase(), phone: '', active: true, createdAt: now().toISOString() };
       await setPassword(u, o.password);
       db.users.push(u);
@@ -8956,7 +9096,7 @@
     }
     async function seed() {
       if (opts.blank) return seedBlank();
-      db = { version: SCHEMA_VERSION, seq: {}, companies: [], users: [], vehicles: [], trips: [], messages: [], invoices: [], maintenance: [], timeOff: [], payouts: [], farmouts: [], netMessages: [], netPosts: [], accounts: [], clientInvoices: [], sessions: {} };
+      db = { version: SCHEMA_VERSION, seq: {}, companies: [], users: [], vehicles: [], trips: [], messages: [], invoices: [], maintenance: [], expenses: [], timeOff: [], payouts: [], farmouts: [], netMessages: [], netPosts: [], accounts: [], clientInvoices: [], sessions: {} };
       const t0 = now();
       const base = new Date(Math.round(t0.getTime() / (5 * 60000)) * 5 * 60000);
       const at = (mins) => new Date(base.getTime() + mins * 60000).toISOString();
@@ -8993,6 +9133,17 @@
       mnt(spr, { date: day(-55), kind: 'Oil change', odometer: 40100, cost: 245, vendor: 'Mercedes-Benz Vans of Seattle' });
       mnt(c300, { date: day(-1), kind: 'Repair', odometer: 98400, cost: 2350, vendor: 'Cadillac of Bellevue', notes: 'Transmission service, back on Friday' });
       mnt(esc, { date: day(-20), kind: 'Detailing', odometer: 21200, cost: 160, vendor: 'Prestige Detail' });
+      // Money tab samples: monthly costs and a few one-off expenses and income.
+      const mny = (o) => db.expenses.push({ id: id('mny'), companyId: cap.id, createdAt: at(-60 * 24 * 100), by: 'Nadia Hassan', vendor: '', note: '', vehicleId: '', paidWith: 'Card', repeat: '', until: '', ...o });
+      mny({ type: 'expense', category: 'Insurance', amount: 1450, date: day(-118), vendor: 'Progressive Commercial', repeat: 'monthly', paidWith: 'Bank transfer' });
+      mny({ type: 'expense', category: 'Vehicle payment or lease', amount: 980, date: day(-110), vendor: 'Ford Credit', vehicleId: spr.id, repeat: 'monthly', paidWith: 'Bank transfer' });
+      mny({ type: 'expense', category: 'Phone and internet', amount: 140, date: day(-115), vendor: 'T-Mobile Business', repeat: 'monthly' });
+      mny({ type: 'expense', category: 'Fuel', amount: 92.4, date: day(-3), vendor: 'Costco Gas', vehicleId: yuk.id });
+      mny({ type: 'expense', category: 'Fuel', amount: 118.75, date: day(-9), vendor: 'Shell', vehicleId: spr.id });
+      mny({ type: 'expense', category: 'Car wash and detailing', amount: 45, date: day(-6), vendor: 'Brown Bear Car Wash', vehicleId: esc.id });
+      mny({ type: 'expense', category: 'Airport fees', amount: 210, date: day(-14), vendor: 'Port of Seattle', note: 'Monthly ground transport trip fees' });
+      mny({ type: 'expense', category: 'Marketing and ads', amount: 300, date: day(-17), vendor: 'Google Ads' });
+      mny({ type: 'income', category: 'Rides paid outside the app', amount: 260, date: day(-8), vendor: 'Cash job', note: 'Wedding shuttle, paid in cash', paidWith: 'Cash' });
 
       await mkUser({ role: 'admin', companyId: cap.id, name: 'Nadia Hassan', email: 'dispatch@carina.demo', phone: '(206) 555-0147' });
       // A night-shift dispatcher on the standard access level (everything but reports).
