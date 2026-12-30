@@ -21,6 +21,10 @@
   function rid() { var a = new Uint8Array(16); (window.crypto || window.msCrypto).getRandomValues(a); return Array.prototype.map.call(a, function (b) { return ('0' + b.toString(16)).slice(-2); }).join(''); }
   load();
   if (!mem.session) mem.session = rid();
+  // The Google rating box on the company's own website (the booking page has its own).
+  if (!spa && slug && me.getAttribute('data-reviews') !== 'off' && !window.__lrRating) {
+    var rs = document.createElement('script'); rs.src = base + '/rating.js'; rs.async = true; rs.setAttribute('data-company', slug); document.head.appendChild(rs);
+  }
 
   var css = '' +
     '.lrc-btn{position:fixed;right:18px;bottom:18px;z-index:2147483000;display:flex;align-items:center;gap:8px;padding:12px 18px;border:0;border-radius:999px;background:' + color + ';color:#fff;font:600 15px/1 system-ui,-apple-system,"Segoe UI",Arial,sans-serif;cursor:pointer;box-shadow:0 8px 22px rgba(0,0,0,.28)}' +
