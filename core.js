@@ -5234,11 +5234,15 @@
     // A new ride from the same phone or email closes their open card as Booked.
     function oppBooked(company, t) {
       const ph = phoneKey(t.passengerPhone), em = String(t.passengerEmail || '').toLowerCase();
-      const cut = now().getTime() - 30 * 86400e3;
+      // Open leads up to 120 days old; leads the system closed as Lost (ride
+      // date passed) up to 30 days after that (Dawit 2026-12-30).
+      const ms = now().getTime(), cut = ms - 120 * 86400e3;
       for (const o of db.opps || []) {
-        if (o.companyId !== company.id || o.quoteId || !['new', 'quoted'].includes(o.stage) || new Date(o.createdAt).getTime() < cut) continue;
+        if (o.companyId !== company.id || o.quoteId || new Date(o.createdAt).getTime() < cut) continue;
+        const open = ['new', 'quoted'].includes(o.stage), autoLost = o.stage === 'lost' && o.autoLost && ms - new Date(o.autoLost).getTime() < 30 * 86400e3;
+        if (!open && !autoLost) continue;
         if ((ph.length === 10 && phoneKey(o.phone) === ph) || (em && o.email === em)) {
-          o.stage = 'booked'; o.tripId = t.id; o.tripRef = t.ref; o.value = t.price ? t.price.total : o.value; o.updatedAt = now().toISOString();
+          o.stage = 'booked'; delete o.autoLost; delete o.lostReason; o.tripId = t.id; o.tripRef = t.ref; o.value = t.price ? t.price.total : o.value; o.updatedAt = now().toISOString();
           o.notes = o.notes || []; o.notes.unshift({ id: id('on'), at: now().toISOString(), by: 'System', kind: 'note', text: `Booked ride ${t.ref}.` });
         }
       }
@@ -5250,6 +5254,59 @@
     };
     const ownOpp = (ctx, oid) => { const o = (db.opps || []).find((x) => x.id === oid && x.companyId === ctx.company.id); if (!o) fail('Lead not found.', 404); return o; };
     const oppLog = (o, by, kind, text) => { o.notes = o.notes || []; o.notes.unshift({ id: id('on'), at: now().toISOString(), by, kind, text: str(text, 1000) }); if (o.notes.length > 100) o.notes.length = 100; o.updatedAt = now().toISOString(); };
+    // ---- Lead follow-ups (Dawit 2026-12-30) -------------------------------
+    // A lead with a ride date still ahead can get a follow-up email; a lead
+    // whose ride date has passed moves to Lost by itself.
+    const oppRideMs = (o) => (o.ride && o.ride.pickupAt ? new Date(o.ride.pickupAt).getTime() : NaN);
+    const oppRideText = (c, o) => { const r = o.ride || {}; return [r.vehicleType, r.pickupAt && fmtLocal(r.pickupAt, c, true), r.pickup && `from ${r.pickup}`, r.dropoff && `to ${r.dropoff}`].filter(Boolean).join(', '); };
+    const lastFollow = (o) => Math.max(0, ...['unfinished', 'unfinished2', 'followUp'].map((k) => (o.auto && o.auto[k] && !isNaN(new Date(o.auto[k])) ? new Date(o.auto[k]).getTime() : 0)));
+    // Who can get a follow-up now: open, not from a quote (quotes have their
+    // own reminders), ride date at least 2 hours ahead, not emailed in 20 hours.
+    function followUpList(c) {
+      const ms = now().getTime(), out = { email: [], call: [] };
+      for (const o of db.opps || []) {
+        if (o.companyId !== c.id || o.hidden || o.quoteId || !['new', 'quoted'].includes(o.stage)) continue;
+        const at = oppRideMs(o);
+        if (!(at > ms + 2 * 3600e3)) continue;
+        if (emailOk(o.email || '')) { if (ms - lastFollow(o) > 20 * 3600e3) out.email.push(o); }
+        else if (o.phone) out.call.push(o);
+      }
+      return out;
+    }
+    function sendFollowUp(c, o, by) {
+      const rule = autoCfg(c).find((r) => r.key === 'unfinished');
+      const at = now().toISOString();
+      if (!autoSend(c, { ...rule, key: 'followup' }, o.email, { name: o.name, ride: oppRideText(c, o) || 'your ride', link: `${siteOf(c)}#book.${c.slug}` })) return false;
+      o.auto = { ...(o.auto || {}), followUp: at }; if (!o.auto.unfinished) o.auto.unfinished = 'manual';
+      oppLog(o, by, 'email', 'Follow-up email sent: finish your booking.');
+      return true;
+    }
+    const fuView = (c, o) => ({ id: o.id, name: o.name, email: o.email || '', phone: o.phone || '', ride: oppRideText(c, o), value: o.value || 0, last: lastFollow(o) ? new Date(lastFollow(o)).toISOString() : '' });
+    def('dispatch.followUps', STAFF, false, (ctx) => {
+      const f = followUpList(ctx.company);
+      return { email: f.email.map((o) => fuView(ctx.company, o)), call: f.call.map((o) => fuView(ctx.company, o)) };
+    });
+    def('dispatch.sendFollowUps', STAFF, true, (ctx, a) => {
+      const c = ctx.company, f = followUpList(c);
+      const want = Array.isArray(a.ids) ? new Set(a.ids.map(String)) : null;
+      let sent = 0;
+      for (const o of f.email) if ((!want || want.has(o.id)) && sendFollowUp(c, o, ctx.user.name)) sent++;
+      return { sent };
+    });
+    // Ride date passed and nobody booked: Lost. Runs on the timer.
+    function leadTick() {
+      let changed = false;
+      const ms = now().getTime();
+      for (const o of db.opps || []) {
+        if (o.quoteId || !['new', 'quoted'].includes(o.stage)) continue;
+        const at = oppRideMs(o);
+        if (!(at < ms)) continue;
+        o.stage = 'lost'; o.lostReason = 'Ride date passed'; o.autoLost = now().toISOString();
+        oppLog(o, 'System', 'stage', 'Moved to Lost: ride date passed.');
+        changed = true;
+      }
+      return changed;
+    }
     def('dispatch.opps', STAFF, false, (ctx) => {
       syncOpps(ctx.company);
       const cut = now().getTime() - 60 * 86400e3;
@@ -8684,6 +8741,8 @@
         subject: 'Your quote {quote} is still open', body: 'Hi {first},\n\nYour quote {quote} is still open, but our cars book up fast. Book here to keep your date:\n{link}\n\nOr call us at {phone}.\n\n{company}' },
       { key: 'unfinished', name: 'Unfinished online booking', when: 'minutes after they stop', delay: 60, unit: 'm', marketing: false,
         subject: 'Finish your booking with {company}', body: 'Hi {first},\n\nYou started booking a ride with us but did not finish:\n{ride}\n\nFinish your booking here:\n{link}\n\nOr call us at {phone} and we will book it for you.\n\n{company}' },
+      { key: 'unfinished2', name: 'Unfinished online booking: second reminder', when: 'hours after the first email (only if the ride date is still ahead)', delay: 24, unit: 'h', marketing: false,
+        subject: 'Still need your ride? {company}', body: 'Hi {first},\n\nDo you still need this ride?\n{ride}\n\nBook it here in a minute:\n{link}\n\nOr call us at {phone} and we will book it for you.\n\n{company}' },
       { key: 'winback', name: 'Win back: no ride in a while', when: 'days after their last ride', delay: 90, unit: 'd', marketing: true,
         subject: 'We miss you at {company}', body: 'Hi {first},\n\nIt has been a while since your last ride with us. We would love to drive you again.\n\nBook your next ride online, or call us at {phone}.\n\n{company}' },
       { key: 'birthday', name: 'Happy birthday', when: 'on their birthday (set it on the customer)', delay: 0, unit: '', marketing: true,
@@ -8743,6 +8802,17 @@
             o.notes = o.notes || []; o.notes.unshift({ id: id('on'), at: n.toISOString(), by: 'System', kind: 'email', text: 'Automatic email sent: finish your booking.' });
           }
         }
+        // Second reminder, a set time after the first email, while the ride date is still ahead.
+        if (R.unfinished2) for (const o of db.opps || []) {
+          if (o.companyId !== c.id || o.hidden || o.quoteId || !['new', 'quoted'].includes(o.stage) || (o.auto && o.auto.unfinished2) || !emailOk(o.email || '')) continue;
+          const first = Math.max(...['unfinished', 'followUp'].map((k) => (o.auto && o.auto[k] && !isNaN(new Date(o.auto[k])) ? new Date(o.auto[k]).getTime() : 0)));
+          if (!first || ms - first < R.unfinished2.delay * 3600e3) continue;
+          o.auto = { ...(o.auto || {}), unfinished2: n.toISOString() }; changed = true;
+          if (!(oppRideMs(o) > ms + 2 * 3600e3) || ms - first > (R.unfinished2.delay + 48) * 3600e3) continue;
+          if (autoSend(c, R.unfinished2, o.email, { name: o.name, ride: oppRideText(c, o) || 'your ride', link: `${siteOf(c)}#book.${c.slug}` })) {
+            oppLog(o, 'System', 'email', 'Automatic email sent: second reminder.');
+          }
+        }
         // Win back and birthdays: customers with an email who did not unsubscribe.
         if (R.winback || R.birthday) {
           const lp = localParts(n.toISOString(), c.timezone);
@@ -8795,6 +8865,7 @@
       if (next.on && !cur.on) {
         const ms = now().getTime();
         if (r.key === 'quote1' || r.key === 'quote2') for (const q of db.quotes) if (q.companyId === c.id && q.sentAt && ms - new Date(q.sentAt).getTime() > (next.delay || r.delay) * 3600e3) { q.auto = q.auto || {}; q.auto[r.key] = q.auto[r.key] || 'before'; }
+        if (r.key === 'unfinished2') for (const o of db.opps || []) if (o.companyId === c.id && !(o.auto && o.auto.unfinished2)) { const f = Math.max(...['unfinished', 'followUp'].map((k) => (o.auto && o.auto[k] && !isNaN(new Date(o.auto[k])) ? new Date(o.auto[k]).getTime() : 0))); if (f && ms - f > (next.delay || r.delay) * 3600e3) o.auto = { ...(o.auto || {}), unfinished2: 'before' }; }
         if (r.key === 'unfinished') for (const o of db.opps || []) if (o.companyId === c.id && ms - new Date(o.updatedAt || o.createdAt).getTime() > (next.delay || r.delay) * 60e3) o.auto = { unfinished: 'before', ...(o.auto || {}) };
       }
       return autoCfg(c).find((x) => x.key === r.key);
@@ -10468,6 +10539,7 @@
         if (purgeDeleted()) changed = true;
         if (marketingTick()) changed = true;
         if (crmDigestTick()) changed = true;
+        if (leadTick()) changed = true;
         if (automationTick()) changed = true;
         if (salesSeriesTick()) changed = true;
         if (changed) { syncFarmouts(); syncCredits(); meterTexts(); save(db); }
