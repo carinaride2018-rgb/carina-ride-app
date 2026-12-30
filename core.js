@@ -1085,7 +1085,8 @@
     }
     function officeNewText(t, c) {
       const v = msgVars(t);
-      const lines = [`New booking ${t.ref}${t.agent ? ` by travel agent ${t.agent.name}${t.agent.agency ? ` (${t.agent.agency})` : ''}` : ''}.`, '',
+      const by = t.source === 'phone' && t.history && t.history[0] && t.history[0].by;
+      const lines = [`New booking ${t.ref}${t.agent ? ` by travel agent ${t.agent.name}${t.agent.agency ? ` (${t.agent.agency})` : ''}` : ''}.`, ...(by ? [`Booked in the office by ${by}.`] : []), '',
         `Passenger: ${v.passenger_name}`, `Cellphone: ${v.cellphone || '-'}`, `Email: ${t.passengerEmail || '-'}`, ...(t.business ? [`Business trip: ${t.business.company}${t.business.po ? ` (PO ${t.business.po})` : ''}`] : []), `Pickup Date and Time: ${v.pickup_time}`,
         `Pickup Address: ${t.pickup}`, `Destination: ${v.destination}`];
       if (t.flight) lines.push(`Flight: ${t.flight}${t.flightFrom ? ` from ${t.flightFrom}` : ''}${t.flightTo ? ` to ${t.flightTo}` : ''}`);
@@ -1364,9 +1365,10 @@
           sent.push(1);
         }
         if (!sent.length && !trip.passengerPhone && !trip.passengerEmail) say(to, channel, `${c.name}: booking ${trip.ref} confirmed for ${when} from ${trip.pickup}.`);
-        // The office hears about every booking made online (customers, guests, agents).
+        // The office hears about every new booking: online (customers, guests, agents)
+        // and made in the office's own New booking (Dawit 2026-12-30).
         const office = officeEmail(c);
-        if (cm.officeNew && office && trip.source === 'online' && !trip.farmIn && !trip.landingOf) say(office, 'email', officeNewText(trip, c), 'office_new');
+        if (cm.officeNew && office && ['online', 'phone'].includes(trip.source) && !trip.farmIn && !trip.landingOf) say(office, 'email', officeNewText(trip, c), 'office_new');
       }
       if (kind === 'assigned' && driver && trip.driverId) say(driver.phone || driver.email, 'sms', `New trip ${trip.ref} ${when}: pickup ${trip.pickup}. Open the driver app to accept${extra && extra.minutes ? ` within ${extra.minutes} min` : ''}.`);
       if (kind === 'accepted' && driver) {
