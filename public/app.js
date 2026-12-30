@@ -19,6 +19,12 @@
   // Where this visitor came from, kept for the visit: the ad click words in the
   // address (utm_*, gclid, fbclid) and the website that sent them. The widget
   // passes its website's words as lr_* in the frame address.
+  // A friend's invite link (?ref=CODE): kept on this device until the rider joins.
+  const refStore = {
+    get() { try { const x = JSON.parse(localStorage.getItem('lr-ref') || 'null'); return x && Date.now() - x.at < 60 * 864e5 ? x.code : ''; } catch (e) { return ''; } },
+    clear() { try { localStorage.removeItem('lr-ref'); } catch (e) { /* storage blocked */ } },
+  };
+  try { const rc = new URLSearchParams(location.search).get('ref'); if (rc && /^[A-Za-z0-9]{4,12}$/.test(rc)) localStorage.setItem('lr-ref', JSON.stringify({ code: rc.toUpperCase(), at: Date.now() })); } catch (e) { /* storage blocked */ }
   function visitSrc() {
     try {
       const q = new URLSearchParams(location.search), fromPage = q.get('lr_site') || '';
@@ -2263,7 +2269,7 @@
             <label class="field" data-acct><span>Cost center <span class="faint">(optional)</span></span><input id="bk-cc" name="costCenter" value="${esc(state.costCenter)}" autocomplete="off"></label>
           </div>` : ''}
           ${dispatch ? `<label class="field custprice" style="max-width:340px"><span>Custom price ($) <span class="faint">(optional, office only)</span></span><input id="bk-custom" name="priceOverride" type="number" min="0" step="0.01" inputmode="decimal" placeholder="Leave blank to use your rates" value="${esc(state.priceOverride == null ? '' : state.priceOverride)}"><span class="hint">The total the passenger pays for this ride, all in. Customers never see this box.</span></label>` : ''}
-          ${creditBal > 0 ? `<label class="switch creditsw" id="bk-creditf"><input type="checkbox" id="bk-credit" ${state.useCredit !== false ? 'checked' : ''}><span>Use my business ride credit (<b>${money(creditBal)}</b> available) on this ride</span></label>` : ''}
+          ${creditBal > 0 ? `<label class="switch creditsw" id="bk-creditf"><input type="checkbox" id="bk-credit" ${state.useCredit !== false ? 'checked' : ''}><span>Use my ride credit (<b>${money(creditBal)}</b> available) on this ride</span></label>` : ''}
           <div class="field"><span>Extras</span>
             <div class="grid3">
               <label class="field"><span class="small muted">Car seats, infant to 5 years (${seatPrice(ad.childSeat)})</span><select id="bk-child" name="childSeats">${[0, 1, 2, 3].map((n) => `<option value="${n}" ${Number(state.childSeats) === n ? 'selected' : ''}>${n ? n : 'None'}</option>`).join('')}</select></label>
@@ -2799,7 +2805,7 @@
       <div class="morelinks"><a class="eventlink" href="#request.${esc(slug)}"><b>Book your event</b><span class="small">Weddings, proms, corporate events and groups</span></a>
       <a class="eventlink" href="${EMBED ? `${location.origin}/` : ``}#agent.${esc(slug)}" id="agent-link"${EMBED ? ` target="_blank" rel="noopener"` : ``}><b>Agent sign-up or login</b><span class="small">Travel agents earn commission on every ride</span></a></div>
       ${ret ? `<div class="note" id="bk-retnote">${ret.booked ? `A return for ${esc(ret.from)} is already booked. You can still book another ride below.` : `Return trip for ${esc(ret.from)}. Your details are filled in, with pickup and drop-off swapped. Choose the date and time.`}</div>` : ''}
-      <div id="book-host"></div><div id="auth-host"></div>
+      <div id="ref-host"></div><div id="book-host"></div><div id="auth-host"></div>
       ${info.company.house ? `<section class="house-info">
         <h2>Why book with LimoRelay</h2>
         <ul class="house-why"><li><b>Latest-model cars.</b> Clean, well-kept sedans, SUVs and vans from local fleets.</li><li><b>Professional chauffeurs.</b> Trained, licensed local drivers who know their city.</li><li><b>One booking, any city.</b> The same standard of service wherever you land.</li><li><b>Clear pricing.</b> You see the full price before you book.</li></ul>
@@ -2830,8 +2836,13 @@
     if (signedHere) { try { accounts = await api('customer.accounts'); } catch (e) { accounts = []; } }
     const picked = (() => { try { return (modeKey && localStorage.getItem(modeKey)) || ''; } catch (e) { return ''; } })();
     const business = !!accounts[0] && picked !== 'personal';
+    let credit = 0;
+    if (signedHere) { try { credit = (await api('customer.credit')).balance || 0; } catch (e) { credit = 0; } }
+    // Invited by a friend: say so, and what the new rider gets.
+    const refCode = signedHere ? '' : refStore.get();
+    if (refCode) api('public.refInfo', { slug, code: refCode }).then((r) => { const h = $('#ref-host', v); if (r && h && r.amount > 0) h.innerHTML = `<div class="note ok" id="ref-note" style="max-width:680px;margin:12px auto 0"><b>${esc(r.name || 'A friend')} invited you.</b> You get ${money(r.amount)} off your first ride. It comes off the price when you book.</div>`; }).catch(() => {});
     bookingForm($('#book-host', v), {
-      info, mode: signedHere ? 'customer' : 'public', accounts, credit: 0,
+      info, mode: signedHere ? 'customer' : 'public', accounts, credit,
       biz: signedHere ? { account: accounts[0] || null, onMode: (m) => { try { localStorage.setItem(modeKey, m); } catch (e) {} } } : null,
       initial: Object.assign(signedHere ? { passengerName: session.user.name, passengerPhone: session.user.phone, accountId: business ? accounts[0].id : '' } : {}, ret ? ret.data : {}),
       quoteFn: (b) => api('public.quote', { slug, booking: b }),
@@ -2853,7 +2864,8 @@
       },
     });
     async function guestBook(booking, who) {
-      const t = await api('public.guestBook', { slug, name: who.name, phone: who.phone, email: who.email, booking });
+      const t = await api('public.guestBook', { slug, name: who.name, phone: who.phone, email: who.email, booking, ref: refStore.get() });
+      refStore.clear();
       await adsBooked(t, info.company);
       if (t.pay && t.pay.needsCard && info.company.payMode === 'stripe') {
         toast(`${bookedMsg(t)} Next, save your card.`);
@@ -2887,10 +2899,11 @@
           await busy($('button[type=submit]', e.target), async () => {
             try {
               if (mode === 'guest') return await guestBook(pending.booking, f);
-              const res = mode === 'signup' ? await api('auth.signup', { ...f, slug }) : await api('auth.login', { ...f, slug });
+              const res = mode === 'signup' ? await api('auth.signup', { ...f, slug, ref: refStore.get() }) : await api('auth.login', { ...f, slug });
               if (res.user.role !== 'customer' || res.user.companyId !== info.company.id) throw new Error(`That login isn't a ${info.company.name} customer account.`);
               setSession(res);
-              const t = await api('customer.book', { booking: pending.booking });
+              if (mode === 'signup') refStore.clear();
+              const t = await api('customer.book', { booking: { ...pending.booking, ...(res.user.credit > 0 && !pending.booking.accountId ? { useCredit: true } : {}) } });
               await afterBook(t, pending.booking); toast(bookedMsg(t)); go('customer');
             } catch (err) { showErr($('#au-err', host), err); }
           });
@@ -3029,7 +3042,7 @@
         e.preventDefault();
         const f = formData(e.target);
         await busy($('#ca-go', v), async () => {
-          try { const res = await api(up ? 'auth.signup' : 'auth.login', { ...f, slug }); setSession(res); toast(`Welcome, ${res.user.name.split(' ')[0]}.`); go(HOME[res.user.role] || 'customer'); }
+          try { const res = await api(up ? 'auth.signup' : 'auth.login', { ...f, slug, ...(up ? { ref: refStore.get() } : {}) }); if (up) refStore.clear(); setSession(res); toast(`Welcome, ${res.user.name.split(' ')[0]}.${res.user.credit > 0 ? ` You have ${money(res.user.credit)} ride credit for your first ride.` : ''}`); go(HOME[res.user.role] || 'customer'); }
           catch (err) { showErr($('#ca-err', v), err); }
         });
       };
@@ -3275,9 +3288,16 @@
         v.innerHTML = `
           <div class="pagehead"><div class="stack" style="gap:4px"><h1>${AG ? 'Bookings' : 'My trips'}</h1><p class="muted">Hello ${esc(session.user.name.split(' ')[0])}. ${AG ? `Rides you booked for ${esc(AG.agency)} clients with ${esc(session.company.name)}.` : mode === 'business' ? (famAcct() ? `Your rides on the ${esc(famAcct().name)} bill. Only you see them${famAcct().head ? ' here; the Family tab shows everyone' : ''}.` : bizAcct() ? `Your business rides for ${esc(bizAcct().name)}.` : 'Your business rides.') : `Your personal rides with ${esc(session.company.name)}.`}</p>${modeSwitch()}</div>
             <div class="row"><a class="btn" href="#request.${esc(session.company.slug)}">Book an event</a><button class="btn brand" type="button" id="new-trip">Book a ride</button></div></div>
-          ${cr && (cr.balance > 0 || cr.account || cr.log.length) && !(bizAcct() && mode === 'business' && !cr.balance) ? `<div class="panel creditbox" id="cr-box"><div class="spread"><div class="stack" style="gap:2px"><span class="label">Business ride credit</span><b class="num" style="font-size:24px">${money(cr.balance)}</b></div>
+          ${cr && (cr.balance > 0 || cr.account || cr.log.length || cr.rewards || cr.refer) && !(bizAcct() && mode === 'business' && !cr.balance) ? `<div class="panel creditbox" id="cr-box"><div class="spread"><div class="stack" style="gap:2px"><span class="label">Ride credit</span><b class="num" style="font-size:24px">${money(cr.balance)}</b></div>
               ${cr.balance > 0 ? '<button class="btn sm" type="button" id="cr-book">Use it on a ride</button>' : ''}</div>
             <p class="small muted">${cr.account ? `Every business ride you book for ${esc(cr.account.name)} saves ${cr.account.pct}% as credit. ` : ''}Use it on your own personal rides: it comes off the price when you book.</p>
+            ${cr.rewards ? `<div class="stack" id="cr-rewards" style="gap:4px"><div class="spread small"><b>Rewards</b><span>${cr.rewards.toGo === 1 ? 'Your next ride earns' : `${cr.rewards.toGo} more rides to`} ${money(cr.rewards.amount)} credit</span></div>
+              <div class="rwbar"><span style="width:${Math.round(((cr.rewards.every - cr.rewards.toGo) / cr.rewards.every) * 100)}%"></span></div>
+              <p class="small faint">You get ${money(cr.rewards.amount)} credit after every ${cr.rewards.every} rides.</p></div>` : ''}
+            ${cr.refer ? `<div class="stack" id="cr-refer" style="gap:6px"><b class="small">Refer a friend</b>
+              <p class="small muted" style="margin:0">${cr.refer.forNew > 0 ? `Your friend gets ${money(cr.refer.forNew)} off their first ride. ` : ''}${cr.refer.forYou > 0 ? `You get ${money(cr.refer.forYou)} credit when they ride.` : ''}</p>
+              <div class="row" style="gap:6px;flex-wrap:nowrap"><input class="input mono small" id="cr-link" readonly value="${esc(cr.refer.link)}" style="flex:1;min-width:0"><button class="btn sm" type="button" id="cr-copy">Copy</button>${navigator.share ? '<button class="btn sm brand" type="button" id="cr-share">Share</button>' : ''}</div>
+              ${cr.refer.joined ? `<p class="small faint" style="margin:0">${cr.refer.joined} friend${cr.refer.joined === 1 ? '' : 's'} joined, ${cr.refer.rode} took a ride.</p>` : ''}</div>` : ''}
             ${cr.log.length ? `<details class="small"><summary>History</summary>${cr.log.map((x) => `<div class="qline"><span>${esc(fmtDate(x.at))} · ${esc(x.note || x.kind)}</span><span class="num">${x.amount < 0 ? '−' + money(-x.amount) : '+' + money(x.amount)}</span></div>`).join('')}</details>` : ''}</div>` : ''}
           ${setup ? bizSetupBox('biz-setup') : ''}
           <div class="stack">
@@ -3292,6 +3312,8 @@
         wireMode(v);
         $('#new-trip', v).onclick = () => { tab = 'book'; draw(); };
         const crb = $('#cr-book', v); if (crb) crb.onclick = () => { ui.personal = true; tab = 'book'; draw(); };
+        const crc = $('#cr-copy', v); if (crc) crc.onclick = async () => { const i = $('#cr-link', v); try { await navigator.clipboard.writeText(i.value); } catch (e) { i.select(); document.execCommand('copy'); } toast('Link copied. Send it to a friend.'); };
+        const crs = $('#cr-share', v); if (crs) crs.onclick = () => navigator.share({ title: session.company.name, text: `Book your ride with ${session.company.name}.${cr.refer.forNew > 0 ? ` You get ${money(cr.refer.forNew)} off your first ride with my link.` : ''}`, url: cr.refer.link }).catch(() => {});
         $$('[data-act]', v).forEach((b) => { b.onclick = () => act(b.dataset.act, trips.find((t) => t.id === b.dataset.id), b); });
       };
       current = { poll: true, refresh };
@@ -6983,6 +7005,9 @@
               <label class="field"><span>Account discount (%)</span><input id="cf-disc" name="discountPct" type="number" min="0" max="50" step="0.5" value="${c.discountPct}"><span class="hint">Taken off every new booking for this customer.</span></label></div>
             ${fields.length ? `<div class="grid2">${fields.map((f) => { const val = (c.fields || {})[f.id] || ''; return `<label class="field"><span>${esc(f.label)}</span>${f.type === 'choice' ? `<select data-cf="${f.id}"><option value="">—</option>${f.options.map((o) => `<option ${val === o ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>` : `<input data-cf="${f.id}" type="${f.type === 'number' ? 'number' : f.type === 'date' ? 'date' : 'text'}" value="${esc(val)}" maxlength="200">`}</label>`; }).join('')}</div>` : ''}
             <label class="field"><span>Notes for drivers and office</span><textarea id="cf-notes" name="notes" rows="2">${esc(c.notes)}</textarea></label>
+            <div class="panel stack" id="cf-credit" style="gap:6px;padding:10px 12px"><div class="spread"><span><b>Ride credit:</b> <span class="num" id="cf-crbal">${money(c.credit || 0)}</span>${c.rewardRides ? ` · <span class="small muted">${c.rewardRides} reward ride${c.rewardRides === 1 ? '' : 's'}</span>` : ''}${c.referredBy ? ` · <span class="small muted">Invited by ${esc(c.referredBy)}</span>` : ''}${c.referrals ? ` · <span class="small muted">Invited ${c.referrals}</span>` : ''}</span>
+              ${isAdmin ? '<button class="linkbtn small" type="button" id="cf-cradd">Add or take away credit</button>' : ''}</div>
+              <div class="row" id="cf-crform" hidden style="gap:6px"><input class="input" id="cf-cramt" type="number" step="1" placeholder="Amount, e.g. 20 or -20" style="width:180px"><input class="input" id="cf-crnote" maxlength="100" placeholder="Reason (the customer sees it)" style="flex:1;min-width:160px"><button class="btn sm" type="button" id="cf-crgo">Save credit</button></div></div>
             <div id="cf-err"></div></form>
             <section class="stack" style="margin-top:18px;gap:8px"><h3 style="margin:0">History</h3>
               <div class="row" style="gap:8px;align-items:flex-start;flex-wrap:wrap"><select class="input" id="cn-kind" style="width:auto">${[['call', 'Call'], ['note', 'Note'], ['email', 'Email'], ['text', 'Text'], ['meeting', 'Meeting']].map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select>
@@ -7009,6 +7034,8 @@
         $('#cn-add', m).onclick = (e) => busy(e.currentTarget, async () => { try { notes = await api('dispatch.customerNote', { id: c.id, kind: $('#cn-kind', m).value, text: $('#cn-text', m).value }); $('#cn-text', m).value = ''; drawHist(); toast('Added.'); } catch (err) { toast(err.message, true); } });
         const dn = $('#cf-done', m); if (dn) dn.onclick = (e) => busy(e.currentTarget, async () => { try { await api('dispatch.followUpDone', { id: c.id }); closeModal(); toast('Follow-up done.'); redraw(); } catch (err) { showErr($('#cf-err', m), err); } });
         $('#cf-del', m).onclick = async () => { if (await delCust(c)) closeModal(); };
+        const cra = $('#cf-cradd', m); if (cra) cra.onclick = () => { $('#cf-crform', m).hidden = false; $('#cf-cramt', m).focus(); };
+        const crg = $('#cf-crgo', m); if (crg) crg.onclick = () => busy(crg, async () => { try { const r = await api('dispatch.adjustCredit', { id: c.id, amount: $('#cf-cramt', m).value, note: $('#cf-crnote', m).value }); c.credit = r.credit; $('#cf-crbal', m).textContent = money(r.credit); $('#cf-crform', m).hidden = true; $('#cf-cramt', m).value = ''; $('#cf-crnote', m).value = ''; toast('Credit saved.'); } catch (err) { showErr($('#cf-err', m), err); } });
         const cl = $('#cf-login', m);
         if (cl) cl.onclick = () => busy(cl, async () => { try { custLoginDone(await api('dispatch.sendCustomerLogin', { id: c.id })); } catch (err) { showErr($('#cf-err', m), err); } });
         $('#cf-save', m).onclick = (e) => busy(e.currentTarget, async () => { try { await api('dispatch.saveCustomer', { ...formData($('#cf', m)), id: c.id, ...(fields.length ? { fields: Object.fromEntries($$('[data-cf]', m).map((i) => [i.dataset.cf, i.value])) } : {}) }); closeModal(); toast('Customer saved.'); redraw(); } catch (err) { showErr($('#cf-err', m), err); } });
@@ -7026,6 +7053,7 @@
       let peaks = p.peakDates.map((x) => ({ ...x }));
       let promos = p.promos.map((x) => ({ ...x }));
       let locs = (p.locationFees || []).map((x) => ({ ...x }));
+      const rw = { on: false, every: 10, amount: 25, referOn: false, referNew: 20, referFriend: 20, ...(p.rewards || {}) };
       const numIn = (id, name, val, step, extra) => `<input class="input" id="${id}" name="${name}" type="number" min="0" step="${step || 1}" value="${val}" ${ro} ${extra || ''}>`;
       v.innerHTML = `<div class="pagehead"><div class="stack" style="gap:4px"><h1>Pricing</h1><p class="muted">Automatic price adjustments on top of your base rates. Quotes and new bookings use them straight away; booked trips keep their price.${isAdmin ? '' : ' Only the company admin can change these.'}</p></div></div>
         <form id="pr" class="stack" novalidate style="max-width:900px">
@@ -7047,6 +7075,12 @@
               <label class="field"><span>Wait booked at each stop (min)</span>${numIn('pr-swait', 'stopWait', p.addons.stopWait == null ? 10 : p.addons.stopWait, 5, 'max="240"')}</label></div>
             <div class="grid3"><label class="field"><span>Stop fee, each, optional ($)</span>${numIn('pr-stop', 'extraStop', p.addons.extraStop, 0.5)}</label></div>
             <p class="small muted">Each stop is priced by the extra miles it adds (your per-mile rate) plus the wait booked there (your waiting rate per minute). Customers can choose the wait for each stop; any longer wait is charged after the ride.</p></div>
+          <div class="panel stack" id="pr-rewards"><h2>Rider rewards</h2><p class="small muted">Credit for personal riders who sign in. It comes off the price when they book. Rides billed to a company account do not count.</p>
+            <div class="rule"><div><label class="row" style="gap:8px"><input type="checkbox" id="pr-rwon" name="rwOn" ${rw.on ? 'checked' : ''} ${ro}><b>Rewards for loyal riders</b></label><p class="small muted">Counts completed rides from the day you turn it on.</p></div>
+              <div class="row"><span class="small">After every</span>${numIn('pr-rwevery', 'rwEvery', rw.every, 1, 'style="width:70px" max="100"')}<span class="small">rides, give $</span>${numIn('pr-rwamt', 'rwAmount', rw.amount, 1, 'style="width:80px" max="500"')}<span class="small">credit</span></div></div>
+            <div class="rule"><div><label class="row" style="gap:8px"><input type="checkbox" id="pr-refon" name="refOn" ${rw.referOn ? 'checked' : ''} ${ro}><b>Refer a friend</b></label><p class="small muted">Each rider gets a link to share under My trips. The rider who invites is paid after the friend's first ride.</p></div>
+              <div class="row"><span class="small">New rider gets $</span>${numIn('pr-refnew', 'refNew', rw.referNew, 1, 'style="width:80px" max="500"')}<span class="small">· Rider who invites gets $</span>${numIn('pr-reffr', 'refFriend', rw.referFriend, 1, 'style="width:80px" max="500"')}</div></div>
+          </div>
           <div class="panel stack"><h2>Promo codes</h2><p class="small muted">Customers type these on the booking page. Leave max uses at 0 for no limit.</p><div id="pr-promos"></div>${isAdmin ? '<div><button class="btn sm" type="button" id="pr-addpromo">Add a promo code</button></div>' : ''}</div>
           <div id="pr-err"></div>
           ${isAdmin ? '<div><button class="btn primary" type="submit">Save pricing</button></div>' : ''}
@@ -7090,7 +7124,7 @@
           const f = formData(e.target);
           await busy($('button[type=submit]', e.target), async () => {
             try {
-              await api('dispatch.savePricing', { nightPct: f.nightPct, nightStart: f.nightStart, nightEnd: f.nightEnd, weekendPct: f.weekendPct, bizPct: f.bizPct, busyPct: f.busyPct, busyThreshold: f.busyThreshold, addons: { childSeat: f.childSeat, boosterSeat: f.boosterSeat, meetGreet: f.meetGreet, extraStop: f.extraStop, stopWait: f.stopWait }, peakDates: peaks, promos, locationFees: locs });
+              await api('dispatch.savePricing', { nightPct: f.nightPct, nightStart: f.nightStart, nightEnd: f.nightEnd, weekendPct: f.weekendPct, bizPct: f.bizPct, busyPct: f.busyPct, busyThreshold: f.busyThreshold, addons: { childSeat: f.childSeat, boosterSeat: f.boosterSeat, meetGreet: f.meetGreet, extraStop: f.extraStop, stopWait: f.stopWait }, peakDates: peaks, promos, locationFees: locs, rewards: { on: $('#pr-rwon', v).checked, every: f.rwEvery, amount: f.rwAmount, referOn: $('#pr-refon', v).checked, referNew: f.refNew, referFriend: f.refFriend } });
               toast('Pricing saved.'); drawPricing(v);
             } catch (err) { showErr($('#pr-err', v), err); }
           });

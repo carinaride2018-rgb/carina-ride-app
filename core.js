@@ -763,7 +763,7 @@
     }
     // Credit saved from business rides, spent on a personal ride.
     let credit = 0;
-    if (ctx.creditMax > 0 && total > 0) { credit = round2(Math.min(total, ctx.creditMax)); total = round2(total - credit); lines.push({ label: 'Your business ride credit', amount: -credit, kind: 'credit' }); }
+    if (ctx.creditMax > 0 && total > 0) { credit = round2(Math.min(total, ctx.creditMax)); total = round2(total - credit); lines.push({ label: 'Your ride credit', amount: -credit, kind: 'credit' }); }
     if (custom) return { service, vehicleType: type, hours: billHours, miles, minutes: route.minutes, lines, locked: lock ? lock.ref : null, fare: custom.fare, surcharges: 0, addons: 0, discounts: 0, subtotal: custom.fare, gratuity: custom.gratuity, tax: 0, extras: 0, adjustment: 0, credit, total, promoError: ctx.promoError || null };
     return { service, vehicleType: type, hours: billHours, miles, minutes: route.minutes, lines, locked: lock ? lock.ref : null, fare, surcharges: round2(surcharges), addons: round2(addons), discounts: round2(discounts), subtotal, gratuity, tax, extras, adjustment: adj, credit, total, promoError: ctx.promoError || null };
   }
@@ -1978,6 +1978,47 @@
     }
     function bizPctOf(company) { return (company.pricing && company.pricing.bizPct) || 0; }
 
+    // ---- Rider rewards and refer a friend (Dawit 2026-12-30) -----------------
+    // Both are off until the company turns them on (Pricing > Rider rewards).
+    // Rewards: every N completed personal rides give the rider $X credit.
+    // Refer a friend: a new rider who joins with a friend's link gets $Y credit
+    // for their first ride; the friend gets $Z credit once that ride is done.
+    // Credit is the same balance as business ride credit and is spent the same way.
+    const REWARDS_DEFAULT = { on: false, every: 10, amount: 25, since: null, referOn: false, referNew: 20, referFriend: 20, referSince: null };
+    const rwCfg = (c) => ({ ...REWARDS_DEFAULT, ...((c && c.pricing && c.pricing.rewards) || {}) });
+    // A rider's own invite code, made the first time it is needed.
+    function refCodeOf(u) {
+      if (!u.refCode) {
+        let code;
+        do { code = randomId(8).replace(/[^a-z0-9]/gi, '').slice(0, 6).toUpperCase(); } while (code.length < 6 || db.users.some((x) => x.refCode === code));
+        u.refCode = code;
+      }
+      return u.refCode;
+    }
+    function referrerFor(c, code) {
+      const k = String(code || '').trim().toUpperCase();
+      if (!k || !rwCfg(c).referOn) return null;
+      return db.users.find((x) => x.refCode === k && x.companyId === c.id && x.role === 'customer' && x.active !== false && !x.agent) || null;
+    }
+    function refLink(c, u) {
+      const site = c.domain ? `https://${c.domain}/` : `${(opts.publicUrl || 'https://limorelay.com/').replace(/#.*$/, '').replace(/\/?$/, '/')}book/${c.slug}`;
+      return `${site}?ref=${refCodeOf(u)}`;
+    }
+    // A new rider joined with a friend's code: welcome credit now, friend paid later.
+    function applyReferral(c, u, code) {
+      const r = referrerFor(c, code), cfg = rwCfg(c);
+      if (!r || r.id === u.id || u.referredBy || u.agent) return false;
+      u.referredBy = { userId: r.id, code: r.refCode, at: now().toISOString(), rewarded: null };
+      if (cfg.referNew > 0) addCredit(u, cfg.referNew, { kind: 'referral', note: `Welcome credit from ${String(r.name || 'a friend').split(' ')[0]}'s invite` });
+      return true;
+    }
+    function creditMail(c, u, amount, why) {
+      if (!u.email) return;
+      db.messages.unshift({ id: id('msg'), companyId: c.id, tripId: null, ref: '', at: now().toISOString(), recipient: u.email, channel: 'email', kind: 'reward', metered: true,
+        subject: `You earned $${money(amount)} ride credit`,
+        body: [`Hi ${String(u.name || '').split(' ')[0] || 'there'},`, '', `${why} You now have $${money(creditOf(u))} ride credit with ${c.name}.`, '', 'It comes off the price the next time you book. Sign in to see it under My trips.', '', `Sincerely, ${c.name} Team`].join('\n') });
+    }
+
     // ---- Business ride credit ---------------------------------------------------
     // A company account can save its discount as credit instead: each completed
     // business ride adds that % of the ride (before gratuity and tax) to the
@@ -2004,6 +2045,7 @@
           t.creditEarned = { amount, userId: u.id, pct: acc.discountPct, at: now().toISOString() };
           addCredit(u, amount, { kind: 'earned', tripId: t.id, ref: t.ref, note: `${acc.discountPct}% of business ride ${t.ref} (${acc.name})` });
         }
+        if (t.status === 'completed' && t.customerId && !t.rewardSeen) rideRewards(t);
         const cu = t.creditUsed;
         if (cu && !cu.refunded) {
           const u = findUser(cu.userId);
@@ -2014,6 +2056,36 @@
             cu.amount = round2(t.price.credit); t.priceCtx.creditMax = cu.amount;
             addCredit(u, back, { kind: 'refund', tripId: t.id, ref: t.ref, note: `Price of ${t.ref} went down` });
           }
+        }
+      }
+    }
+    // A newly completed ride: counts toward rider rewards and pays a referral.
+    function rideRewards(t) {
+      t.rewardSeen = true;
+      const c = findCompany(t.companyId), u = findUser(t.customerId);
+      if (!c || !u || u.role !== 'customer' || u.agent) return;
+      const cfg = rwCfg(c);
+      const done = t.history.filter((h) => h.status === 'completed').pop();
+      const at = done ? done.at : now().toISOString();
+      const paid = round2(num(t.price && t.price.total, 0) + num(t.price && t.price.credit, 0)) > 0;
+      // Rewards: personal rides only (not billed to an account, not business).
+      if (cfg.on && paid && !t.accountId && !t.business && cfg.every > 0 && cfg.amount > 0 && (!cfg.since || at >= cfg.since)) {
+        u.rewards = u.rewards || { rides: 0 };
+        u.rewards.rides += 1;
+        t.rewardRide = u.rewards.rides;
+        if (u.rewards.rides % cfg.every === 0) {
+          addCredit(u, cfg.amount, { kind: 'reward', tripId: t.id, ref: t.ref, note: `Reward for ${u.rewards.rides} rides` });
+          creditMail(c, u, cfg.amount, `Thank you for riding with us. Your ${u.rewards.rides}th ride earned you a reward.`);
+        }
+      }
+      // Refer a friend: the friend who invited this rider is paid on their first ride.
+      const rb = u.referredBy;
+      if (rb && !rb.rewarded && paid && cfg.referOn && (!cfg.referSince || rb.at >= cfg.referSince)) {
+        const r = findUser(rb.userId);
+        rb.rewarded = at;
+        if (r && r.active !== false && cfg.referFriend > 0) {
+          addCredit(r, cfg.referFriend, { kind: 'referral', tripId: t.id, note: `${String(u.name || 'Your friend').split(' ')[0]} took their first ride` });
+          creditMail(c, r, cfg.referFriend, `${String(u.name || 'Your friend').split(' ')[0]} took their first ride with your invite.`);
         }
       }
     }
@@ -3175,6 +3247,8 @@
       }
       await setPassword(u, a.password);
       if (!existing) db.users.push(u);
+      // Joined with a friend's invite link: only a brand new rider gets the welcome credit.
+      if (!existing && a.ref) applyReferral(c, u, a.ref);
       const token = randomId(24);
       db.sessions[token] = { userId: u.id, at: now().toISOString() };
       return { token, user: pubUser(u), company: pubCompany(c) };
@@ -3339,7 +3413,17 @@
     def('customer.credit', ['customer'], false, (ctx) => {
       const acc = findAccount(ctx.company, ctx.user.accountId);
       const c = ctx.user.credit || { balance: 0, log: [] };
-      return { balance: c.balance, log: c.log.slice(0, 50).map(clone), account: acc && acc.active !== false && acc.reward === 'credit' ? { name: acc.name, pct: acc.discountPct || 0 } : null };
+      const cfg = rwCfg(ctx.company), u = ctx.user;
+      if (cfg.referOn && !u.agent && !u.refCode) ctx.dirty = true;
+      const rides = (u.rewards && u.rewards.rides) || 0;
+      return { balance: c.balance, log: c.log.slice(0, 50).map(clone), account: acc && acc.active !== false && acc.reward === 'credit' ? { name: acc.name, pct: acc.discountPct || 0 } : null,
+        rewards: cfg.on && !u.agent && cfg.every > 0 && cfg.amount > 0 ? { every: cfg.every, amount: cfg.amount, rides, toGo: cfg.every - (rides % cfg.every) } : null,
+        refer: cfg.referOn && !u.agent ? { link: refLink(ctx.company, u), code: refCodeOf(u), forNew: cfg.referNew, forYou: cfg.referFriend, joined: db.users.filter((x) => x.referredBy && x.referredBy.userId === u.id).length, rode: db.users.filter((x) => x.referredBy && x.referredBy.userId === u.id && x.referredBy.rewarded).length } : null };
+    });
+    // The booking page shows who invited a new rider and the welcome credit.
+    def('public.refInfo', 'public', false, (ctx, a) => {
+      const c = companyBySlug(a.slug), r = referrerFor(c, a.code), cfg = rwCfg(c);
+      return r ? { name: String(r.name || '').split(' ')[0], amount: cfg.referNew } : null;
     });
     def('customer.quote', ['customer'], false, (ctx, a) => { const b = { ...(a.booking || {}), priceOverride: null, adjustment: null }; return { ...quoteFor(ctx.company, b, ctx.user), flight: flightPreview(ctx.company, b), landing: landingPreview(ctx.company, b) }; });
     def('customer.book', ['customer'], true, (ctx, a) => {
@@ -3416,6 +3500,8 @@
       const bizMail = gb ? (str(gb.billingEmail, 120).toLowerCase() || email) : '';
       if (gb && !emailOk(bizMail)) fail('Enter a valid email for invoices, or leave it blank.');
       const booking = { ...(a.booking || {}), passengerName: str((a.booking || {}).passengerName) || name, passengerPhone: str((a.booking || {}).passengerPhone) || str(a.phone, 30), accountId: '' };
+      // A new rider with a friend's invite: the welcome credit comes off this first ride.
+      if (isNew && a.ref && applyReferral(c, u, a.ref)) booking.useCredit = true;
       // guestBiz stays on the booking: cleanBooking turns it into trip.business, so the business discount applies.
       const bookedFrom = now().toISOString();
       let res;
@@ -7280,7 +7366,8 @@
       const lastTrip = trips.filter((t) => t.status !== 'cancelled').map((t) => t.pickupAt).sort().pop() || null;
       return { ...pubUser(u), hasLogin: !!u.passHash, discountPct: u.discountPct || 0, accountId: u.accountId || '', account: acc ? acc.name : '', notes: u.notes || '', trips: trips.length, spend: round2(done.reduce((s, t) => s + t.price.total, 0)), lastTrip,
         tags: u.tags || [], birthday: u.birthday || '', followUpOn: u.followUpOn || '', followUpNote: u.followUpNote || '', crmNotes: (u.crmNotes || []).length, noMarketing: !!u.noMarketing,
-        lapsed: lapsedSet.has(u.id), agent: !!u.agent, fields: { ...(u.fields || {}) } };
+        lapsed: lapsedSet.has(u.id), agent: !!u.agent, fields: { ...(u.fields || {}) },
+        rewardRides: (u.rewards && u.rewards.rides) || 0, referredBy: u.referredBy ? ((findUser(u.referredBy.userId) || {}).name || '') : '', referrals: db.users.filter((x) => x.referredBy && x.referredBy.userId === u.id).length };
     }); });
     // ---- Customer CRM (Dawit 2026-12-02) -------------------------------------
     // Tags, a follow-up date, a notes log and one timeline of trips, notes and
@@ -7295,6 +7382,16 @@
       const msgs = db.messages.filter((m) => m.companyId === ctx.company.id && (keys.has(String(m.recipient || '').toLowerCase()) || keys.has(String(m.recipient || '').replace(/\D/g, '').slice(-10))))
         .slice(0, 40).map((m) => ({ at: m.at, channel: m.channel, kind: m.kind || '', ref: m.ref || '', subject: m.subject || '', text: String(m.body || '').split('\n').find((l) => l.trim()) || '' }));
       return { notes: clone(u.crmNotes || []), trips, messages: msgs };
+    });
+    // The office adds or takes away ride credit (a goodwill gesture, a correction).
+    def('dispatch.adjustCredit', ['admin'], true, (ctx, a) => {
+      const u = db.users.find((x) => x.id === a.id && x.companyId === ctx.company.id && x.role === 'customer');
+      if (!u) fail('Customer not found.', 404);
+      const amount = round2(num(a.amount, NaN));
+      if (!(Math.abs(amount) > 0 && Math.abs(amount) <= 1000)) fail('Enter an amount between $1 and $1,000. Use a minus sign to take credit away.');
+      if (creditOf(u) + amount < -0.004) fail(`This customer has only $${money(creditOf(u))} credit.`);
+      addCredit(u, amount, { kind: 'office', note: str(a.note, 100) || (amount > 0 ? 'Added by the office' : 'Taken away by the office') });
+      return { credit: creditOf(u), log: u.credit.log.slice(0, 20).map(clone) };
     });
     def('dispatch.customerNote', STAFF, true, (ctx, a) => {
       const u = db.users.find((x) => x.id === a.id && x.companyId === ctx.company.id && x.role === 'customer');
@@ -7891,6 +7988,17 @@
       if ('nightEnd' in a) p.nightEnd = hr(a.nightEnd, 'late night end hour');
       if ('weekendPct' in a) p.weekendPct = pct(a.weekendPct, 'weekend surcharge');
       if ('bizPct' in a) p.bizPct = pct(a.bizPct, 'business discount', 50);
+      if (a.rewards) {
+        const r = a.rewards, old = rwCfg(ctx.company), on = (v) => v === true || v === 'true' || v === 'on';
+        const dollars = (v, label) => { const n = num(v, NaN); if (!(n >= 0 && n <= 500)) fail(`Check the ${label} ($0 to $500).`); return round2(n); };
+        const every = Math.round(num(r.every, NaN));
+        if (!(every >= 1 && every <= 100)) fail('Check the number of rides for a reward (1 to 100).');
+        const next = { ...old, on: on(r.on), every, amount: dollars(r.amount, 'reward amount'), referOn: on(r.referOn), referNew: dollars(r.referNew, 'credit for the new rider'), referFriend: dollars(r.referFriend, 'credit for the rider who invites') };
+        // Turning it on counts rides from now on, not rides from before.
+        if (next.on && !old.on) next.since = now().toISOString();
+        if (next.referOn && !old.referOn) next.referSince = now().toISOString();
+        p.rewards = next;
+      }
       if (Array.isArray(a.locationFees)) {
         p.locationFees = a.locationFees.filter((x) => x && (str(x.name) || str(x.words))).map((x) => {
           const name = str(x.name, 60), words = str(x.words, 300).toLowerCase();
