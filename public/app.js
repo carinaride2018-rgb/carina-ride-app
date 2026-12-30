@@ -2833,13 +2833,13 @@
       const pct = Math.max(0, Math.min(100, (r.rating / 5) * 100));
       gb.innerHTML = `<span class="gb-g" aria-hidden="true">G</span><span class="gb-body"><span class="gb-top"><b class="gb-num">${r.rating.toFixed(1)}</b><span class="gb-stars" role="img" aria-label="${r.rating.toFixed(1)} out of 5 stars"><span class="gb-off">★★★★★</span><span class="gb-on" style="width:${pct}%">★★★★★</span></span></span><span class="gb-count">${Number(r.count).toLocaleString()} Google reviews</span></span>`;
       if (r.url) gb.href = r.url; else gb.removeAttribute('href');
-      // From the top of the AI agent row down to the Transfer / One way switches (the spot the owner marked).
+      // Halfway between the top of the AI agent row and the Transfer / One way switches (the spot the owner marked).
       const place = () => {
         const ref = $('.aibox', v) || $('.morelinks', v); if (!ref) return;
-        const top = ref.offsetTop; gb.style.top = `${top}px`;
+        const top = ref.offsetTop;
         const sw = $('[data-service="transfer"]', v);
         const bottom = sw ? sw.getBoundingClientRect().bottom - v.getBoundingClientRect().top : 0;
-        gb.style.minHeight = window.innerWidth >= 1100 && bottom > top + 120 ? `${Math.round(bottom - top)}px` : '';
+        gb.style.top = `${Math.round(top + Math.max(0, (bottom - top - gb.offsetHeight) / 2))}px`;
       };
       gb.hidden = false; place();
       window.addEventListener('resize', place);
