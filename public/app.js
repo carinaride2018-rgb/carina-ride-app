@@ -1851,7 +1851,11 @@
   // The fare shows as one "Ride fare" line everywhere, office included (Dawit:
   // no "mi at $/mi + base" formula on quotes). Rates are under Rates & brand.
   function quoteLines(q, simple = true) {
-    return q.lines.map((l) => `<div class="qline ${l.kind === 'discount' || l.kind === 'credit' ? 'disc' : ''}"><span>${esc(!simple ? l.label : l.kind === 'fare' ? (l.flat ? l.label.replace(/ \(.*\)$/, '') : 'Ride fare') : l.kind === 'override' && /^Custom price/.test(l.label) ? 'Ride fare' : l.stop != null ? l.label.replace(/ \(.*\)$/, '') : l.label)}</span><span class="num">${l.waived ? 'Waived' : l.amount == null ? '' : (l.amount < 0 ? '−' + money(-l.amount) : money(l.amount))}</span></div>`).join('');
+    return q.lines.map((l) => `<div class="qline ${l.kind === 'discount' || l.kind === 'credit' ? 'disc' : ''}"><span>${esc(!simple ? l.label : l.kind === 'fare' ? (l.flat ? l.label.replace(/ \(.*\)$/, '') : 'Ride fare') : l.kind === 'override' && /^Custom price/.test(l.label) ? 'Ride fare' : l.stop != null ? l.label.replace(/ \(.*\)$/, '') : l.label)}</span><span class="num">${l.waived ? 'Waived' : l.amount == null ? '' : (l.amount < 0 ? '−' + money(-l.amount) : money(l.amount))}</span></div>`).join('') + flatSave(q);
+  }
+  // Flat rate cheaper than the normal rates: show the discount (Dawit 2026-12-30).
+  function flatSave(q) {
+    return q && q.saved > 0 && q.regular ? `<p class="small note ok flatsave">Flat rate discount: regular price <s>${money(q.regular)}</s>, you save <b>${money(q.saved)}</b>.</p>` : '';
   }
   // Address autofill. Suggestions come from places.suggest (simulated today,
   // Google Places later). Picking one fills the field and fires 'input'.
@@ -2599,7 +2603,8 @@
             return;
           }
           const moreHtml = '';
-          out.innerHTML = `<div class="total">${money(grand)}</div>
+          const was = q.saved > 0 ? grand + q.saved * (rq ? 2 : 1) : 0;
+          out.innerHTML = `<div class="total">${was ? `<s class="faint was">${money(was)}</s> ` : ''}${money(grand)}</div>
             <div class="small muted">${esc(C.SERVICES[q.service])} · ${esc(q.vehicleType)}${q.miles ? ` · about ${q.miles} mi, ${q.minutes} min` : ''}${stopList.filter(Boolean).length ? ` · ${stopList.filter(Boolean).length} stop${stopList.filter(Boolean).length > 1 ? 's' : ''}` : ''}</div>
             ${rq ? `<div class="qline"><span>First ride</span><span class="num">${money(q.total)}</span></div><div class="qline"><span>Return ride${rq.miles ? `, about ${rq.miles} mi` : ''}</span><span class="num">${money(rq.total)}</span></div><details class="small"><summary>First ride details</summary>${quoteLines(q)}</details>` : `<div>${quoteLines(q)}</div>`}
             ${moreHtml}
@@ -2720,7 +2725,8 @@
           const one = { ...b, vehicleType: v.type, childSeats: 0, boosterSeats: 0, meetGreet: false, promoCode: '', returnAt: undefined, landing: undefined };
           const ret = b.returnAt && b.returnAt !== 'missing' ? opts.quoteFn(returnOf({ ...one, returnAt: b.returnAt, returnFlight: b.returnFlight })) : null;
           const q = await opts.quoteFn(one), r = sameRet(q, ret ? await ret : null);
-          if (vpKey === key) el.textContent = r ? `${money(q.total + r.total)} round trip` : money(q.total);
+          const sv = q.saved > 0 ? q.saved * (r ? 2 : 1) : 0, now = r ? q.total + r.total : q.total;
+          if (vpKey === key) el.innerHTML = `${sv ? `<s class="faint was">${money(now + sv)}</s> ` : ''}${money(now)}${r ? ' round trip' : ''}${sv ? `<span class="vsave">Save ${money(sv)}</span>` : ''}`;
         } catch (e) { if (vpKey === key) el.textContent = ''; }
       }));
     }
