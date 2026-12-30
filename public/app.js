@@ -7329,7 +7329,7 @@
               ${sw('invoiceRemind48', 'Unpaid invoice for upcoming rides: email it again 48 hours before the pickup')}
               ${sw('officePaid', 'Email the office when a customer pays an invoice by card')}
               ${sw('confirmOnText', 'A customer texts "confirmation" or "details": text the booking confirmation back')}
-              ${sw('officeNew', 'Email the office about each new online booking')}
+              ${sw('officeNew', 'Email the office about each new booking (online and office)')}
             </div>
             <label class="field" style="max-width:420px"><span>Send the review request this many minutes after the trip ends (0 = right away)</span><input class="input" type="number" name="reviewDelayMin" min="0" max="1440" value="${cm.reviewDelayMin}" ${ro}></label>
             <label class="field" style="max-width:520px"><span>Google review link (optional)</span><input class="input" type="url" name="reviewUrl" maxlength="300" placeholder="https://g.page/r/…/review" value="${esc(cm.reviewUrl || '')}" ${ro}><span class="hint">Leave all three empty to use our own rating page.</span></label>
