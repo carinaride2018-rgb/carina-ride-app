@@ -1053,7 +1053,7 @@
     const coPayMode = (c) => (payMode === 'demo' ? 'demo' : c && gwKind(c) !== 'stripe' && gwReady(c) ? 'stripe' : payMode);
     const cardsOn = (c) => payOpts(c).card !== false && (payMode === 'demo' || gwReady(c));
     const cashOn = (c) => !!payOpts(c).cash;
-    const pubCompany = (c) => c && ({ id: c.id, slug: c.slug, payDeadline: !!c.payDeadline, watchReminders: (c.watchReminders || []).map((w) => ({ name: w.name, phone: w.phone, minutes: w.minutes })), name: c.name, tagline: c.tagline, color: c.color, phone: c.phone, email: c.email, status: c.status, timezone: c.timezone, cards: cardsOn(c), cash: cashOn(c), cardChoice: payOpts(c).card !== false, payMode: coPayMode(c), payVia: payMode === 'demo' ? '' : GATEWAYS[gwKind(c)], logo: c.logo || '', banner: c.banner || '', aiPhone: c.phoneAgent && c.phoneAgent.on && c.phoneAgent.number && c.phoneAgent.onPage !== false ? c.phoneAgent.number : '', domain: c.domain || '', chat: !!(c.phoneAgent && c.phoneAgent.chat && live.voiceAgent), adsTag: c.adsTag || '', gaTag: c.gaTag || '', pageStyle: c.pageStyle === 'dark' ? 'dark' : 'light', ...(c.house ? { house: true } : {}) });
+    const pubCompany = (c) => c && ({ id: c.id, slug: c.slug, payDeadline: !!c.payDeadline, watchReminders: (c.watchReminders || []).map((w) => ({ name: w.name, phone: w.phone, minutes: w.minutes })), name: c.name, tagline: c.tagline, color: c.color, phone: c.phone, email: c.email, status: c.status, timezone: c.timezone, cards: cardsOn(c), cash: cashOn(c), cardChoice: payOpts(c).card !== false, payMode: coPayMode(c), payVia: payMode === 'demo' ? '' : GATEWAYS[gwKind(c)], logo: c.logo || '', banner: c.banner || '', aiPhone: c.phoneAgent && c.phoneAgent.on && c.phoneAgent.number && c.phoneAgent.onPage !== false ? c.phoneAgent.number : '', domain: c.domain || '', chat: !!(c.phoneAgent && c.phoneAgent.chat && live.voiceAgent), adsTag: c.adsTag || '', gaTag: c.gaTag || '', gReviews: c.gReviewsOff ? false : true, gPlace: c.gPlace || '', pageStyle: c.pageStyle === 'dark' ? 'dark' : 'light', ...(c.house ? { house: true } : {}) });
 
     async function hashPw(pw, salt) { return hash(String(pw), salt); }
     async function setPassword(u, pw) { u.salt = randomId(8); u.passHash = await hashPw(pw, u.salt); }
@@ -2967,6 +2967,29 @@
       const c = companyBySlug(a.slug);
       const b = { ...(a.booking || {}), priceOverride: null, adjustment: null };
       return { ...quoteFor(c, b, null), flight: flightPreview(c, b), landing: landingPreview(c, b) };
+    });
+
+    // Live Google rating + review count for the booking page. Fetched from
+    // Google Places at most every 6 hours per company (a failed look-up waits 30 min).
+    const ratingWait = new Map();
+    def('public.reviews', 'public', false, async (ctx, a) => {
+      const c = companyBySlug(a.slug);
+      if (c.gReviewsOff || !providers.rating) return { rating: null };
+      const g = c.gRating;
+      const fresh = g && Date.now() - (g.at || 0) < (g.rating != null ? 6 * 3600e3 : 30 * 60e3) && g.q === (c.gPlace || c.name);
+      if (!fresh) {
+        if (!ratingWait.has(c.id)) ratingWait.set(c.id, (async () => {
+          try {
+            const q = c.gPlace || c.name;
+            const r = await providers.rating(q, c.phone, c.house ? null : REGION_CENTER[regionOf(c)]);
+            if (r === undefined && g && g.rating != null) c.gRating = { ...g, at: Date.now() - 5.5 * 3600e3 }; // keep the last numbers, retry in 30 min
+            else c.gRating = r ? { q, rating: Math.round(r.rating * 10) / 10, count: r.count, url: r.url, placeId: r.placeId, name: r.name, at: Date.now() } : { q, rating: null, at: Date.now() };
+          } finally { ratingWait.delete(c.id); }
+        })());
+        await ratingWait.get(c.id);
+      }
+      const n = c.gRating;
+      return n && n.rating != null ? { rating: n.rating, count: n.count, url: n.url || '' } : { rating: null };
     });
 
     // Address suggestions. Public so the booking page can use it; a signed-in
@@ -8110,6 +8133,8 @@
         if (d && db.companies.some((x) => x !== c && x.domain === d)) fail('Another company already uses that address.');
         c.domain = d;
       }
+      if ('gReviews' in a) c.gReviewsOff = !(a.gReviews === true || a.gReviews === 'on' || a.gReviews === 'true');
+      if ('gPlace' in a) { const g = str(a.gPlace, 120); if (g !== (c.gPlace || '')) { c.gPlace = g; delete c.gRating; } }
       if ('gaTag' in a) {
         const g = str(a.gaTag, 40).replace(/\s+/g, '').toUpperCase();
         if (g && !/^G-[A-Z0-9]{6,14}$/.test(g)) fail('Enter the Google Analytics ID like G-ABC123DEF4.');
