@@ -4127,7 +4127,7 @@
     const P = isAdmin ? new Proxy({}, { get: () => true }) : (session.user.perms || {});
     const tabs = [
       { key: 'board', label: 'Board' }, { key: 'inbox', label: 'Inbox' }, { key: 'phone', label: 'Phone agent' }, { key: 'trips', label: 'Trips' }, { key: 'calendar', label: 'Calendar' }, { key: 'quotes', label: 'Quotes' }, { key: 'leads', label: 'Leads' }, { key: 'flights', label: 'Flights' },
-      { key: 'drivers', label: 'Drivers' }, { key: 'fleet', label: 'Fleet' }, { key: 'incidents', label: 'Incidents' }, { key: 'customers', label: 'Customers' }, ...(P.customers ? [{ key: 'invoices', label: 'Invoices' }] : []), ...(P.reports ? [{ key: 'reports', label: 'Reports' }] : []),
+      { key: 'drivers', label: 'Drivers' }, { key: 'fleet', label: 'Fleet' }, { key: 'incidents', label: 'Incidents' }, { key: 'customers', label: 'Customers' }, ...(P.customers ? [{ key: 'invoices', label: 'Invoices' }] : []), ...(P.reports ? [{ key: 'reports', label: 'Reports' }, { key: 'money', label: 'Money' }] : []),
       { key: 'network', label: 'Network' }, { key: 'pricing', label: 'Pricing' }, { key: 'messages', label: 'Texts & emails' }, ...(isAdmin ? [{ key: 'marketing', label: 'Marketing' }] : []),
       { key: 'settings', label: 'Rates & brand' }, ...(isAdmin ? [{ key: 'team', label: 'Team' }] : []),
     ];
@@ -4142,7 +4142,7 @@
     const draw = () => {
       const v = shell({ tabs, active: tab, onTab: go2, wide: tab === 'board', search: openSearch });
       if (tab !== 'inbox') inboxBadge();
-      ({ board: drawBoard, inbox: drawInbox, phone: drawPhone, trips: drawTrips, calendar: drawCalendar, quotes: drawQuotes, leads: drawLeads, flights: drawFlights, drivers: drawDrivers, fleet: drawFleet, incidents: drawIncidents, customers: drawCustomers, invoices: drawInvoices, reports: drawReports, network: drawNetwork, pricing: drawPricing, messages: drawMessages, marketing: drawMarketing, settings: drawSettings, team: drawTeam })[tab](v);
+      ({ board: drawBoard, inbox: drawInbox, phone: drawPhone, trips: drawTrips, calendar: drawCalendar, quotes: drawQuotes, leads: drawLeads, flights: drawFlights, drivers: drawDrivers, fleet: drawFleet, incidents: drawIncidents, customers: drawCustomers, invoices: drawInvoices, reports: drawReports, money: drawMoney, network: drawNetwork, pricing: drawPricing, messages: drawMessages, marketing: drawMarketing, settings: drawSettings, team: drawTeam })[tab](v);
     };
     // Quick search --------------------------------------------------------------
     // One box for trips (ref, passenger, phone, address, flight), customers,
@@ -6603,6 +6603,139 @@
       $$('[data-met]', body).forEach((b) => { b.onclick = () => { rep.metric = b.dataset.met; $$('[data-met]', body).forEach((x) => x.setAttribute('aria-pressed', x === b)); $('.repchart h2', body).textContent = `${rep.metric === 'trips' ? 'Completed trips' : 'Revenue'} by ${r.group}`; drawChart(chart, r); }; });
       let rt; const onResize = () => { if (!document.body.contains(chart)) return window.removeEventListener('resize', onResize); clearTimeout(rt); rt = setTimeout(() => drawChart(chart, r), 120); };
       window.addEventListener('resize', onResize);
+    }
+
+    // Money: income and expenses ------------------------------------------------
+    const mon = { preset: 'month', from: '', to: '' };
+    function monRange(tz) {
+      const today = dayIn(tz), y = today.slice(0, 4), m = today.slice(0, 7);
+      if (mon.preset === 'custom' && mon.from && mon.to) return [mon.from, mon.to];
+      if (mon.preset === 'last') { const end = addDays(m + '-01', -1); return [end.slice(0, 7) + '-01', end]; }
+      if (mon.preset === 'year') return [y + '-01-01', today];
+      if (mon.preset === 'lastyear') return [(y - 1) + '-01-01', (y - 1) + '-12-31'];
+      return [m + '-01', today];
+    }
+    async function drawMoney(v) {
+      current = { poll: false };
+      const tz = session.company.timezone;
+      const [from, to] = monRange(tz);
+      v.innerHTML = `<div class="pagehead"><div class="stack" style="gap:4px"><h1>Money</h1><p class="muted">What came in, what went out, and what is left. Rides count by themselves. Add the costs the app can’t see, like fuel, insurance and car payments.</p></div>
+          <div class="row"><button class="btn" type="button" id="mn-in">+ Add income</button><button class="btn primary" type="button" id="mn-out">+ Add expense</button></div></div>
+        <div class="row repbar">
+          <div class="seg" role="group" aria-label="Dates">${[['month', 'This month'], ['last', 'Last month'], ['year', 'This year'], ['lastyear', 'Last year'], ['custom', 'Custom']].map(([k, l]) => `<button type="button" data-pre="${k}" aria-pressed="${mon.preset === k}">${l}</button>`).join('')}</div>
+          <div class="row" ${mon.preset === 'custom' ? '' : 'hidden'}><label class="field inline"><span>From</span><input type="date" id="mn-from" value="${from}"></label><label class="field inline"><span>To</span><input type="date" id="mn-to" value="${to}"></label><button class="btn" type="button" id="mn-go">Show</button></div>
+          <span class="grow"></span><button class="btn" type="button" id="mn-csv" disabled>Download (CSV)</button><button class="btn" type="button" id="mn-print">Print</button><button class="btn" type="button" id="mn-set">Settings</button>
+        </div>
+        <div id="mn-body"><p class="faint">Loading…</p></div>`;
+      $$('[data-pre]', v).forEach((b) => { b.onclick = () => { mon.preset = b.dataset.pre; if (mon.preset === 'custom') { mon.from = from; mon.to = to; } drawMoney(v); }; });
+      $('#mn-go', v).onclick = () => { mon.from = $('#mn-from', v).value; mon.to = $('#mn-to', v).value; drawMoney(v); };
+      $('#mn-print', v).onclick = () => window.print();
+      const redraw = () => drawMoney(v);
+      const body = $('#mn-body', v);
+      let r;
+      try { r = await api('dispatch.money', { from, to }); } catch (e) { return showErr(body, e); }
+      const T = r.totals;
+      $('#mn-in', v).onclick = () => moneyForm({ type: 'income' }, r, redraw);
+      $('#mn-out', v).onclick = () => moneyForm({ type: 'expense' }, r, redraw);
+      $('#mn-set', v).onclick = () => moneySettings(r.books, redraw);
+      const csv = $('#mn-csv', v); csv.disabled = !r.lines.length;
+      csv.onclick = async () => {
+        const rows = r.lines.map((l) => ({ Date: l.date, Type: l.type === 'income' ? 'Income' : 'Expense', Category: l.category, Details: l.label, Car: (r.vehicles.find((x) => x.id === l.vehicleId) || {}).name || '', 'Paid with': l.paidWith || '', Amount: l.type === 'income' ? l.amount : -l.amount, 'Added by': l.auto ? 'Counted by the app' : 'Office' }));
+        if (await saveFile(`${session.company.slug}-income-expenses-${r.from}-to-${r.to}.csv`, rowsCsv(rows), 'text/csv')) toast(`Downloaded ${rows.length} lines.`);
+      };
+      const rangeText = `${ymdLabel(r.from, 'day')}, ${r.from.slice(0, 4)} to ${ymdLabel(r.to, 'day')}, ${r.to.slice(0, 4)}`;
+      const list = (rows, total, kind) => rows.length ? `<div class="shares">${rows.map((x) => { const p = total ? Math.round(x.amount / total * 100) : 0; return `<div class="share"><div class="spread"><span>${esc(x.category)}${x.auto ? ' <span class="pill" title="The app counts this from your rides, driver pay or Fleet log">auto</span>' : ''}</span><span class="num">${money(x.amount)} <span class="faint">· ${p}%</span></span></div><div class="track"><i style="width:${Math.max(p, x.amount ? 1 : 0)}%${kind === 'out' ? ';background:#c0392b' : ''}"></i></div></div>`; }).join('')}</div>` : `<p class="faint">No ${kind === 'out' ? 'expenses' : 'income'} in these dates.</p>`;
+      const profitCls = (n) => n < 0 ? 'bad' : '';
+      const pm = (n) => n < 0 ? '−' + money(-n) : money(n), pm0 = (n) => n < 0 ? '−' + money0(-n) : money0(n);
+      // Months before the first money in or out are left off (a new company, "This year").
+      const months = r.months.slice(Math.max(0, r.months.findIndex((x) => x.income || x.expenses)));
+      body.innerHTML = `<p class="small muted printonly">${esc(session.company.name)} · ${esc(rangeText)}</p>
+        <div class="tiles" style="margin-bottom:14px">
+          <div class="tile"><span class="label">Income</span><b class="num">${money0(T.income)}</b></div>
+          <div class="tile"><span class="label">Expenses</span><b class="num">${money0(T.expenses)}</b></div>
+          <div class="tile"><span class="label">${T.profit < 0 ? 'Loss' : 'Profit'}</span><b class="num ${profitCls(T.profit)}" style="${T.profit >= 0 ? 'color:#1e7e34' : ''}">${pm0(T.profit)}</b><span class="small faint">${T.margin == null ? '' : `You keep ${T.margin}¢ of every $1`}</span></div>
+        </div>
+        ${months.length > 1 ? `<h2 class="rephead">Month by month</h2><div class="tablewrap"><table><thead><tr><th>Month</th><th class="r">Income</th><th class="r">Expenses</th><th class="r">Profit</th></tr></thead><tbody>
+          ${months.map((x) => `<tr><td>${esc(ymdLabel(x.month + '-01', 'month', true))}</td><td class="r num">${money(x.income)}</td><td class="r num">${money(x.expenses)}</td><td class="r num ${profitCls(x.profit)}"><b>${pm(x.profit)}</b></td></tr>`).join('')}
+          <tr><td><b>Total</b></td><td class="r num"><b>${money(T.income)}</b></td><td class="r num"><b>${money(T.expenses)}</b></td><td class="r num ${profitCls(T.profit)}"><b>${pm(T.profit)}</b></td></tr></tbody></table></div>` : ''}
+        <div class="repgrid">
+          <section class="panel"><h2>Income</h2>${list(r.income, T.income, 'in')}</section>
+          <section class="panel"><h2>Expenses</h2>${list(r.expenses, T.expenses, 'out')}</section>
+        </div>
+        ${r.monthly.length ? `<h2 class="rephead">Monthly costs</h2><p class="small muted">These count every month by themselves until you stop them.</p>
+        <div class="tablewrap"><table><thead><tr><th>What</th><th>Category</th><th>Car</th><th>Day</th><th class="r">Amount</th><th></th></tr></thead><tbody>
+          ${r.monthly.map((e) => `<tr><td><b>${esc(e.vendor || e.category)}</b>${e.note ? `<div class="small faint">${esc(e.note)}</div>` : ''}</td><td class="small">${esc(e.category)}</td><td class="small">${esc(e.vehicle || '—')}</td><td class="small">${+e.date.slice(8)} of each month${e.until ? `, until ${esc(ymdLabel(e.until.slice(0, 7) + '-01', 'month', true))}` : ''}</td><td class="r num">${e.type === 'income' ? '+' : ''}${money(e.amount)}</td><td class="r"><button class="btn sm" type="button" data-medit="${e.id}">Edit</button> <button class="btn sm" type="button" data-mstop="${e.id}">Stop</button></td></tr>`).join('')}
+        </tbody></table></div>` : ''}
+        <h2 class="rephead">Income and expenses you added <span class="faint small">(${r.entries.length})</span></h2>
+        <div class="tablewrap"><table><thead><tr><th>Date</th><th>Category</th><th>Details</th><th>Car</th><th>Paid with</th><th class="r">Amount</th><th></th></tr></thead><tbody>
+          ${r.entries.map((e) => `<tr><td class="small">${esc(ymdLabel(e.on, 'day'))}</td><td class="small">${esc(e.category)}${e.repeat ? ' <span class="pill">monthly</span>' : ''}</td><td>${esc(e.vendor || '')}${e.note ? `<div class="small faint">${esc(e.note)}</div>` : ''}</td><td class="small">${esc(e.vehicle || '—')}</td><td class="small">${esc(e.paidWith || '—')}</td><td class="r num" style="${e.type === 'income' ? 'color:#1e7e34' : ''}">${e.type === 'income' ? '+' : '−'}${money(e.amount)}</td><td class="r"><button class="btn sm" type="button" data-medit="${e.id}">Edit</button></td></tr>`).join('') || '<tr><td colspan="7" class="faint">Nothing added in these dates. Press “+ Add expense” to add fuel, insurance, car payments and other costs.</td></tr>'}
+        </tbody></table></div>
+        ${r.vehicles.length ? `<h2 class="rephead">Profit by car</h2><p class="small muted">Rides each car did, minus driver pay, service and the expenses you tagged with that car.</p>
+        <div class="tablewrap"><table><thead><tr><th>Car</th><th class="r">Income</th><th class="r">Expenses</th><th class="r">Profit</th></tr></thead><tbody>
+          ${r.vehicles.map((x) => `<tr><td><b>${esc(x.name)}</b> <span class="small faint">${esc(x.type)}</span></td><td class="r num">${money(x.income)}</td><td class="r num">${money(x.expenses)}</td><td class="r num ${profitCls(x.profit)}"><b>${pm(x.profit)}</b></td></tr>`).join('')}
+        </tbody></table></div>` : ''}
+        <p class="small faint" style="margin-top:14px">Rides count on their pickup day, when completed. Driver pay comes from each driver’s pay rate. Card fees are an estimate at ${r.books.cardPct}% + ${money(r.books.cardFixed)}. Change what is counted in Settings.</p>`;
+      const all = [...r.monthly, ...r.entries];
+      $$('[data-medit]', body).forEach((b) => { b.onclick = () => moneyForm(all.find((e) => e.id === b.dataset.medit), r, redraw); });
+      $$('[data-mstop]', body).forEach((b) => { b.onclick = () => {
+        const e = r.monthly.find((x) => x.id === b.dataset.mstop);
+        const thisMonth = dayIn(tz).slice(0, 7);
+        const m = openModal({ title: `Stop ${e.vendor || e.category}`, body: `<form id="ms" class="stack"><label class="field"><span>Last month it counts</span><input type="month" name="m" value="${thisMonth}"></label><p class="small muted">Past months stay as they are.</p><div id="ms-err"></div></form>`, footer: '<button class="btn" type="button" data-close>Cancel</button><button class="btn primary" type="button" id="ms-ok">Stop</button>' });
+        $('[data-close]', m).onclick = closeModal;
+        $('#ms-ok', m).onclick = (ev) => busy(ev.currentTarget, async () => {
+          const mm = $('[name=m]', m).value; if (!mm) return showErr($('#ms-err', m), new Error('Choose a month.'));
+          const [yy, mo] = mm.split('-').map(Number), last = new Date(Date.UTC(yy, mo, 0)).toISOString().slice(0, 10);
+          try { await api('dispatch.stopMoney', { id: e.id, until: last }); closeModal(); toast('Stopped.'); redraw(); } catch (err) { showErr($('#ms-err', m), err); }
+        });
+      }; });
+    }
+    function moneyForm(e, r, done) {
+      const inc = e.type === 'income', kinds = inc ? r.kinds.income : r.kinds.expense;
+      const today = dayIn(session.company.timezone);
+      const m = openModal({
+        title: e.id ? `Edit ${inc ? 'income' : 'expense'}` : inc ? 'Add income' : 'Add expense',
+        body: `<form id="mf" class="stack" novalidate>
+          <div class="grid2"><label class="field"><span>Amount ($)</span><input name="amount" type="number" inputmode="decimal" min="0" step="0.01" value="${e.amount || ''}" placeholder="0.00" required></label>
+            <label class="field"><span>Date</span><input name="date" type="date" value="${esc(e.date || today)}" required></label></div>
+          <label class="field"><span>Category</span><select name="category"><option value="">Choose…</option>${kinds.map((k) => `<option ${e.category === k ? 'selected' : ''}>${esc(k)}</option>`).join('')}</select></label>
+          <div class="grid2"><label class="field"><span>${inc ? 'From' : 'Paid to'} <span class="faint">(optional)</span></span><input name="vendor" value="${esc(e.vendor || '')}" placeholder="${inc ? 'Customer or company' : 'Shell, Progressive, Ford Credit…'}"></label>
+            <label class="field"><span>Paid with <span class="faint">(optional)</span></span><select name="paidWith"><option value="">—</option>${r.kinds.paidWith.map((k) => `<option ${e.paidWith === k ? 'selected' : ''}>${esc(k)}</option>`).join('')}</select></label></div>
+          ${r.cars.length ? `<label class="field"><span>Car <span class="faint">(optional)</span></span><select name="vehicleId"><option value="">Not for one car</option>${r.cars.map((c) => `<option value="${c.id}" ${e.vehicleId === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select><span class="hint">Pick a car to see its profit under “Profit by car”.</span></label>` : ''}
+          <label class="field"><span>Note <span class="faint">(optional)</span></span><input name="note" value="${esc(e.note || '')}"></label>
+          <label class="switch"><input type="checkbox" name="monthly" ${e.repeat === 'monthly' ? 'checked' : ''}><span>Repeats every month (insurance, car payment, rent, phone)</span></label>
+          <div id="mf-err"></div></form>`,
+        footer: `${e.id ? '<button class="btn danger" type="button" id="mf-del" style="margin-right:auto">Delete</button>' : ''}<button class="btn" type="button" data-close>Cancel</button><button class="btn primary" type="button" id="mf-save">Save</button>`,
+      });
+      $('[data-close]', m).onclick = closeModal;
+      $('#mf-save', m).onclick = (ev) => busy(ev.currentTarget, async () => {
+        const f = formData($('#mf', m));
+        try { await api('dispatch.saveMoney', { ...f, id: e.id, type: e.type, repeat: f.monthly ? 'monthly' : '', until: f.monthly ? e.until || '' : '' }); closeModal(); toast(inc ? 'Income saved.' : 'Expense saved.'); done(); } catch (err) { showErr($('#mf-err', m), err); }
+      });
+      const del = $('#mf-del', m);
+      if (del) del.onclick = () => {
+        if (del.dataset.sure !== '1') { del.dataset.sure = '1'; del.textContent = e.repeat ? 'Delete every month?' : 'Tap again to delete'; return; }
+        busy(del, async () => { try { await api('dispatch.deleteMoney', { id: e.id }); closeModal(); toast('Deleted.'); done(); } catch (err) { showErr($('#mf-err', m), err); } });
+      };
+    }
+    function moneySettings(B, done) {
+      const m = openModal({
+        title: 'What the app counts for you',
+        body: `<form id="mset" class="stack">
+          <p class="small muted">Turn one off if you already add it yourself, so it is not counted twice.</p>
+          <label class="switch"><input type="checkbox" name="driverPay" ${B.driverPay ? 'checked' : ''}><span>Driver pay, from each driver’s pay rate (with tips and tolls)</span></label>
+          <label class="switch"><input type="checkbox" name="partners" ${B.partners ? 'checked' : ''}><span>Money paid to partners for trips you sent them</span></label>
+          <label class="switch"><input type="checkbox" name="maintenance" ${B.maintenance ? 'checked' : ''}><span>Service costs from the Fleet service log</span></label>
+          <label class="switch"><input type="checkbox" name="cardFees" ${B.cardFees ? 'checked' : ''}><span>Card fees on rides paid by card (estimate)</span></label>
+          <div class="grid2"><label class="field"><span>Card fee (%)</span><input name="cardPct" type="number" min="0" max="10" step="0.01" value="${B.cardPct}"></label>
+            <label class="field"><span>Plus per payment ($)</span><input name="cardFixed" type="number" min="0" max="5" step="0.01" value="${B.cardFixed}"></label></div>
+          <span class="hint">Stripe and Square usually charge about 2.9% + $0.30.</span>
+          <div id="mset-err"></div></form>`,
+        footer: '<button class="btn" type="button" data-close>Cancel</button><button class="btn primary" type="button" id="mset-save">Save</button>',
+      });
+      $('[data-close]', m).onclick = closeModal;
+      $('#mset-save', m).onclick = (ev) => busy(ev.currentTarget, async () => {
+        try { await api('dispatch.moneySettings', formData($('#mset', m))); closeModal(); toast('Saved.'); done(); } catch (err) { showErr($('#mset-err', m), err); }
+      });
     }
 
     // Customers --------------------------------------------------------------
