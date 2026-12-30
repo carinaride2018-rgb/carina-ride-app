@@ -1250,5 +1250,10 @@ a.gbadge[href]:hover { background: var(--surface-2); }
 .gb-count { font-size: 14px; color: #3c4043; }
 @media (min-width: 1100px) {
   main#view { position: relative; }
-  .gbadge { position: absolute; left: 736px; width: 300px; margin: 0; padding: 16px 20px; }
+  /* The spot the owner marked: about 190px right of the 680px column, up to 480px wide. */
+  .gbadge { --gw: clamp(300px, calc(100% - 776px), 480px); position: absolute; width: var(--gw); left: calc(696px + clamp(40px, (100% - 696px - var(--gw)) / 2, 190px)); margin: 0; padding: 22px 28px; gap: 18px; justify-content: center; box-sizing: border-box; box-shadow: 0 2px 12px rgba(0,0,0,.08); }
+  .gbadge .gb-g { width: 56px; height: 56px; font-size: 32px; }
+  .gbadge .gb-num { font-size: 44px; }
+  .gbadge .gb-stars { font-size: 38px; }
+  .gbadge .gb-count { font-size: 17px; }
 }
