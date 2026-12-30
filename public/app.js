@@ -2830,9 +2830,17 @@
     const gb = $('#bk-greviews', v);
     if (gb) api('public.reviews', { slug }).then((r) => {
       if (!r || r.rating == null || !gb.isConnected) return;
-      const pct = Math.max(0, Math.min(100, (r.rating / 5) * 100));
-      gb.innerHTML = `<span class="gb-g" aria-hidden="true">G</span><span class="gb-body"><span class="gb-top"><b class="gb-num">${r.rating.toFixed(1)}</b><span class="gb-stars" role="img" aria-label="${r.rating.toFixed(1)} out of 5 stars"><span class="gb-off">★★★★★</span><span class="gb-on" style="width:${pct}%">★★★★★</span></span></span><span class="gb-count">${Number(r.count).toLocaleString()} Google reviews</span></span>`;
+      gb.innerHTML = `<span class="gb-g" aria-hidden="true">G</span><span class="gb-body"><span class="gb-top"><b class="gb-num">${r.rating.toFixed(1)}</b><span class="gb-stars" role="img" aria-label="${r.rating.toFixed(1)} out of 5 stars"><span class="gb-off">★★★★★</span><span class="gb-on">★★★★★</span></span></span><span class="gb-count">${Number(r.count).toLocaleString()} Google reviews</span></span>`;
       if (r.url) gb.href = r.url; else gb.removeAttribute('href');
+      // Fill the stars to the exact rating: 4.9 colours four stars and 90% of the fifth. Measured on the star shape
+      // itself, because the blank space around each star would otherwise hide the unfilled part.
+      const fillStars = () => {
+        const on = $('.gb-on', gb), cs = getComputedStyle(on), rate = Math.max(0, Math.min(5, r.rating));
+        const cx = document.createElement('canvas').getContext('2d'); cx.font = `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+        const m = cx.measureText('★'), full = Math.floor(rate), part = rate - full, gap = parseFloat(cs.letterSpacing) || 0;
+        const inkL = -m.actualBoundingBoxLeft, inkW = m.actualBoundingBoxRight + m.actualBoundingBoxLeft;
+        on.style.width = `${(full * (m.width + gap) + (part > 0 ? inkL + part * inkW : 0)).toFixed(2)}px`;
+      };
       // Halfway between the top of the AI agent row and the Transfer / One way switches (the spot the owner marked).
       const place = () => {
         const ref = $('.aibox', v) || $('.morelinks', v); if (!ref) return;
@@ -2841,8 +2849,8 @@
         const bottom = sw ? sw.getBoundingClientRect().bottom - v.getBoundingClientRect().top : 0;
         gb.style.top = `${Math.round(top + Math.max(0, (bottom - top - gb.offsetHeight) / 2))}px`;
       };
-      gb.hidden = false; place();
-      window.addEventListener('resize', place);
+      gb.hidden = false; fillStars(); place();
+      window.addEventListener('resize', () => { fillStars(); place(); });
       const img = $('.bh-banner, .bh-logo', v); if (img && !img.complete) img.addEventListener('load', place);
     }).catch(() => {});
     // The phone app and an installed app have no browser back button: go back a screen, or to the company's staff page.
