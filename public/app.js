@@ -6318,17 +6318,35 @@
     const OPP_LABEL = { new: 'New', quoted: 'Quoted', booked: 'Booked', lost: 'Lost' };
     async function drawLeads(v) {
       current = { poll: true, refresh: (silent) => { if (!silent && !modalEl) drawLeads(v); } };
-      let d;
-      try { d = await api('dispatch.opps'); } catch (e) { return showErr(v, e); }
+      let d, fu = { email: [], call: [] };
+      try { [d, fu] = await Promise.all([api('dispatch.opps'), api('dispatch.followUps').catch(() => fu)]); } catch (e) { return showErr(v, e); }
+      const mailedAt = (o) => { const a = o.auto || {}; const t = ['followUp', 'unfinished2', 'unfinished'].map((k) => a[k]).filter((x) => x && !isNaN(new Date(x))).sort().pop(); return t || ''; };
       const sum = (st) => d.list.filter((o) => o.stage === st).reduce((s, o) => s + (o.value || 0), 0);
       const card = (o) => `<div class="lcard" draggable="true" data-opp="${o.id}" tabindex="0"><div class="spread"><b>${esc(o.name)}</b>${o.value ? `<span class="num small">${money(o.value)}</span>` : ''}</div>
           ${o.what ? `<div class="small muted">${esc(o.what)}</div>` : ''}
-          <div class="small faint">${esc(o.source || '')}${o.channel && o.channel !== 'Booking link' ? ` · ${esc(o.channel)}` : ''} · ${esc(fmtDate(o.updatedAt || o.createdAt))}</div></div>`;
+          <div class="small faint">${esc(o.source || '')}${o.channel && o.channel !== 'Booking link' ? ` · ${esc(o.channel)}` : ''} · ${esc(fmtDate(o.updatedAt || o.createdAt))}</div>
+          ${['new', 'quoted'].includes(o.stage) && mailedAt(o) ? `<div class="small muted">Follow-up emailed ${esc(fmtDate(mailedAt(o)))}</div>` : ''}${o.stage === 'lost' && o.lostReason ? `<div class="small muted">${esc(o.lostReason)}</div>` : ''}</div>`;
       v.innerHTML = `<div class="pagehead"><div class="stack" style="gap:4px"><h1>Leads</h1><p class="muted">Everyone who might book: quote requests, people who started a booking online but did not finish, and leads you add. Drag a card to move it.</p></div>
-          <button class="btn primary" type="button" id="ld-add">Add a lead</button></div>
+          <div class="row" style="gap:8px;flex-wrap:wrap">${fu.email.length || fu.call.length ? `<button class="btn" type="button" id="ld-fu">Follow up (${fu.email.length + fu.call.length})</button>` : ''}<button class="btn primary" type="button" id="ld-add">Add a lead</button></div></div>
+        <p class="small faint" style="margin:-6px 0 12px">When a ride date passes and the person did not book, the lead moves to Lost by itself. When they book, it moves to Booked.</p>
         <div class="lboard">${d.stages.map((st) => { const cs = d.list.filter((o) => o.stage === st); return `<section class="lcol" data-col="${st}"><header class="spread"><b>${OPP_LABEL[st]} <span class="faint">${cs.length}</span></b><span class="small num muted">${money(sum(st))}</span></header>
           <div class="lcards">${cs.map(card).join('') || '<p class="small faint" style="margin:8px 4px">None</p>'}</div></section>`; }).join('')}</div>`;
       $('#ld-add', v).onclick = () => oppModal(null);
+      const fuBtn = $('#ld-fu', v);
+      if (fuBtn) fuBtn.onclick = () => {
+        const row = (o, box) => `<li class="row" style="gap:10px;align-items:flex-start;padding:8px 0;border-top:1px solid var(--line)">${box ? `<input type="checkbox" data-fu="${o.id}" checked aria-label="Email ${esc(o.name)}" style="margin-top:4px">` : ''}<div class="stack small" style="gap:2px"><b>${esc(o.name)}${o.value ? ` · ${money(o.value)}` : ''}</b><span class="muted">${esc(o.ride)}</span><span class="faint">${box ? esc(o.email) : `<a href="tel:${esc(String(o.phone).replace(/[^\d+]/g, ''))}">${esc(fmtPhone(o.phone))}</a> · no email, call them`}${o.last ? ` · last emailed ${esc(fmtDate(o.last))}` : ''}</span></div></li>`;
+        const m = openModal({ title: 'Follow up with open leads', wide: true, body: `<p class="small muted">These people started a booking and their ride date is still ahead.${fu.email.length ? ' Each person you tick gets your "Finish your booking" email with a link to book. You can change the wording in Marketing > Automations.' : ''}</p>
+            ${fu.email.length ? `<h3 style="margin:12px 0 4px">Email (${fu.email.length})</h3><ul style="list-style:none;margin:0;padding:0">${fu.email.map((o) => row(o, true)).join('')}</ul>` : ''}
+            ${fu.call.length ? `<h3 style="margin:16px 0 4px">Call (${fu.call.length})</h3><ul style="list-style:none;margin:0;padding:0">${fu.call.map((o) => row(o, false)).join('')}</ul>` : ''}`,
+          footer: `<span class="grow"></span><button class="btn" type="button" data-close>Close</button>${fu.email.length ? '<button class="btn primary" type="button" id="fu-send">Send emails</button>' : ''}` });
+        $('[data-close]', m).onclick = closeModal;
+        const sb = $('#fu-send', m);
+        if (sb) sb.onclick = (e) => busy(e.currentTarget, async () => {
+          const ids = $$('[data-fu]', m).filter((b) => b.checked).map((b) => b.dataset.fu);
+          if (!ids.length) return toast('Tick at least one person.', true);
+          try { const r = await api('dispatch.sendFollowUps', { ids }); closeModal(); toast(`${r.sent} follow-up email${r.sent === 1 ? '' : 's'} sent.`); drawLeads(v); } catch (err) { toast(err.message, true); }
+        });
+      };
       $$('[data-opp]', v).forEach((el) => {
         el.onclick = () => oppModal(d.list.find((o) => o.id === el.dataset.opp));
         el.onkeydown = (e) => { if (e.key === 'Enter') el.click(); };
@@ -6362,7 +6380,7 @@
             ${r ? `<div class="note small">Started online: ${esc([r.vehicleType, r.pickupAt && fmtDT(r.pickupAt), r.pickup, r.dropoff && 'to ' + r.dropoff, r.passengers && r.passengers + ' passengers', r.flight && 'flight ' + r.flight].filter(Boolean).join(' · '))}</div>` : ''}
             ${o.lostReason ? `<div class="note small">Lost: ${esc(o.lostReason)}</div>` : ''}
             <div class="row" style="gap:8px;flex-wrap:wrap">${o.phone ? `<a class="btn sm" href="tel:${esc(String(o.phone).replace(/[^\d+]/g, ''))}">Call ${esc(fmtPhone(o.phone))}</a>` : ''}${o.email ? `<a class="btn sm" href="mailto:${esc(o.email)}">Email</a>` : ''}
-              ${o.quoteId ? '<button class="btn sm" type="button" id="of-quote">Open quote</button>' : ''}${o.tripId ? '<button class="btn sm" type="button" id="of-trip">Open trip</button>' : ''}${!isNew && P.bookings && !['booked'].includes(o.stage) ? '<button class="btn sm primary" type="button" id="of-book">Book a ride for them</button>' : ''}</div>
+              ${o.quoteId ? '<button class="btn sm" type="button" id="of-quote">Open quote</button>' : ''}${o.tripId ? '<button class="btn sm" type="button" id="of-trip">Open trip</button>' : ''}${!isNew && fu.email.some((x) => x.id === o.id) ? '<button class="btn sm" type="button" id="of-fu">Send follow-up email</button>' : ''}${!isNew && P.bookings && !['booked'].includes(o.stage) ? '<button class="btn sm primary" type="button" id="of-book">Book a ride for them</button>' : ''}</div>
             <div id="of-err"></div></form>
           ${isNew ? '' : `<section class="stack" style="margin-top:16px;gap:8px"><h3 style="margin:0">Notes</h3>
             <div class="row" style="gap:8px;align-items:flex-start;flex-wrap:wrap"><select class="input" id="on-kind" style="width:auto"><option value="call">Call</option><option value="note">Note</option><option value="text">Text</option><option value="email">Email</option></select>
@@ -6384,6 +6402,7 @@
         $('#of-del', m).onclick = async () => { if (!confirm(`Delete the lead for ${o.name}?`)) return; try { await api('dispatch.deleteOpp', { id: o.id }); closeModal(); toast('Deleted.'); drawLeads(v); } catch (err) { toast(err.message, true); } };
         const oq = $('#of-quote', m); if (oq) oq.onclick = () => { closeModal(); quoteModal(o.quoteId, () => drawLeads(v)); };
         const ot = $('#of-trip', m); if (ot) ot.onclick = () => { closeModal(); tripModal(o.tripId, () => drawLeads(v)); };
+        const ofu = $('#of-fu', m); if (ofu) ofu.onclick = (e) => busy(e.currentTarget, async () => { try { const r = await api('dispatch.sendFollowUps', { ids: [o.id] }); closeModal(); toast(r.sent ? 'Follow-up email sent.' : 'Not sent. It was emailed in the last day.', !r.sent); drawLeads(v); } catch (err) { toast(err.message, true); } });
         const ob = $('#of-book', m); if (ob) ob.onclick = () => { closeModal(); newBookingModal(() => drawLeads(v), { name: o.name, phone: o.phone, email: o.email, last: r ? { pickup: r.pickup, dropoff: r.dropoff, passengers: r.passengers, vehicleType: r.vehicleType } : null }); };
       }
     }
