@@ -7360,6 +7360,55 @@
         if (!sendInvoice(ctx.company, acc, inv, to)) fail(`${(inv.billTo && inv.billTo.name) || (acc && acc.name) || 'This customer'} has no email. Add one first.`);
         // A new email the office typed becomes this invoice's email, so the automatic reminder goes there too (Dawit 2026-12-28).
         if (to && inv.billTo && inv.billTo.email !== to) { inv.billTo.emailBefore = inv.billTo.email || ''; inv.billTo.email = to; }
+      } else if (a.action === 'amounts') {
+        // New prices for the rides on an invoice, in one step (Dawit 2026-12-31). The rides
+        // never show as unpaid in between, so the 24-hour payment rule cannot cancel them.
+        // On a paid invoice the difference is kept as a refund still to make, or a balance
+        // still to collect. No money moves here.
+        if (inv.status === 'void') fail('This invoice is void.');
+        if (inv.extra) fail('This invoice is for extra charges. Its amount cannot be changed here.');
+        if (inv.charge && inv.charge.status === 'pending') fail('A charge for this invoice is going through. Try again in a minute.');
+        const want = a.amounts && typeof a.amounts === 'object' ? a.amounts : {};
+        const was = inv.total, changes = [];
+        for (const l of inv.lines) {
+          if (!l.tripId || !(l.tripId in want) || want[l.tripId] === '' || want[l.tripId] == null) continue;
+          if (!/^\d{1,6}(\.\d{1,2})?$/.test(String(want[l.tripId]).trim())) fail(`Enter a valid amount for ${l.ref}, for example 124 or 124.50.`);
+          const amt = round2(Number(String(want[l.tripId]).trim()));
+          const t = trips.find((x) => x.id === l.tripId);
+          if (!t) fail(`${l.ref} is no longer on this invoice.`);
+          if (amt === round2(l.amount) && round2(t.price.total) === amt) continue;
+          changes.push({ l, t, amt, from: round2(l.amount) });
+        }
+        if (!changes.length) fail('Type a new amount for at least one ride.');
+        for (const ch of changes) {
+          ch.t.priceOverride = ch.amt;
+          ch.t.price = priceFor(ctx.company, ch.t, ch.t.priceCtx);
+          ch.l.amount = round2(ch.t.price.total);
+          log(ch.t, 'edited', ctx.user.name, `Price changed from $${money(ch.from)} to $${money(ch.l.amount)} on invoice ${inv.number}`);
+        }
+        inv.total = round2(inv.lines.reduce((x, l) => x + num(l.amount, 0), 0));
+        if (inv.status === 'paid') {
+          const paid = round2(num(inv.paidAmount, was) - num(inv.refunded, 0));
+          inv.paidAmount = round2(num(inv.paidAmount, was));
+          inv.refundDue = paid > inv.total ? round2(paid - inv.total) : 0;
+          inv.balanceDue = inv.total > paid ? round2(inv.total - paid) : 0;
+        }
+        (inv.changes = inv.changes || []).push({ at: now().toISOString(), by: ctx.user.name, from: was, to: inv.total, rides: changes.map((ch) => `${ch.l.ref}: $${money(ch.from)} to $${money(ch.l.amount)}`) });
+      } else if (a.action === 'refunded') {
+        // The office made the refund at the card company and records it here.
+        if (!(num(inv.refundDue, 0) > 0)) fail('No refund is open on this invoice.');
+        const amt = round2(num(a.amount, inv.refundDue));
+        if (!(amt > 0) || amt > inv.refundDue + 0.005) fail(`Enter an amount up to $${money(inv.refundDue)}.`);
+        inv.refunded = round2(num(inv.refunded, 0) + amt); inv.refundDue = round2(inv.refundDue - amt);
+        inv.refundedAt = now().toISOString(); inv.refundNote = str(a.note, 120);
+        for (const t of trips) log(t, 'invoice', ctx.user.name, `Refund of $${money(amt)} recorded on invoice ${inv.number}${inv.refundNote ? ` (${inv.refundNote})` : ''}`);
+        const office = officeEmail(ctx.company);
+        const who = (inv.billTo && inv.billTo.name) || (acc && acc.name) || 'the customer';
+        const lines = [`Refund receipt`, '', `${ctx.company.name} refunded $${money(amt)} to ${who}.`, '', `Invoice: ${inv.number}`, `Customer paid: $${money(inv.paidAmount)}${inv.paidBy ? ` (${inv.paidBy})` : ''}`, `Refunded in total: $${money(inv.refunded)}`, `Invoice total now: $${money(inv.total)}`, inv.refundNote ? `Note: ${inv.refundNote}` : '', '', 'Rides on this invoice:', ...inv.lines.map((l) => `${l.ref}: ${fmtLocal(l.date, ctx.company, true)}, ${l.passenger || ''}: $${money(l.amount)}`), '', `Recorded by ${ctx.user.name} on ${fmtLocal(now().toISOString(), ctx.company, true)}.`].filter((x) => x !== '' || true);
+        const put = (to) => db.messages.unshift({ id: id('msg'), companyId: ctx.company.id, tripId: trips[0] ? trips[0].id : null, ref: inv.number, at: now().toISOString(), recipient: to, channel: 'email', subject: `Refund receipt: $${money(amt)}, invoice ${inv.number}, ${who}`, body: lines.join('\n'), kind: 'refund_receipt' });
+        if (office) put(office);
+        const cust = a.toCustomer ? (inv.sentTo || (inv.billTo && inv.billTo.email) || '') : '';
+        if (cust && cust !== office) put(cust);
       } else if (a.action === 'text') {
         if (inv.status === 'void') fail('This invoice is void.');
         textInvoice(ctx.company, acc, inv, a.phone, ctx.user.name);
