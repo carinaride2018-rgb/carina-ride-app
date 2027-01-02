@@ -3937,7 +3937,9 @@
   // A clear mark on every ride longer than 50 miles, so the office and the driver can get ready (Dawit 2026-12-14).
   const LONG_MILES = 50;
   const longTag = (t) => { const mi = Number(t && t.price && t.price.miles) || 0; return mi > LONG_MILES ? `<span class="hrtag longtag">Long trip · ${Math.round(mi)} mi</span>` : ''; };
-  const tripTags = (t) => [hourlyTag(t), longTag(t)].filter(Boolean).join(' ');
+  // A clear mark on every ride booked for a billing account (Lifts To, a hotel, a school), so the office and the driver see whose pickup it is (Dawit 2027-01-02).
+  const acctTag = (t) => (t && t.account && t.account.name ? `<span class="hrtag accttag">${esc(t.account.name)} pickup</span>` : '');
+  const tripTags = (t) => [acctTag(t), hourlyTag(t), longTag(t)].filter(Boolean).join(' ');
   function routeHtml(t, nav) {
     // nav: the driver's screens. Each address opens in the maps app with one tap.
     const A = (x) => nav ? `<a class="addr" href="${esc(mapsShow(x))}" target="_blank" rel="noopener" title="Open in Maps">${esc(x)}<span class="addr-go">Map</span></a>` : esc(x);

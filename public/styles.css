@@ -1226,6 +1226,9 @@ html.embed main#view { padding-top: 12px; }
 
 /* Rides longer than 50 miles */
 .hrtag.longtag { background: #c2410c; }
+
+/* Rides booked for a billing account, such as Lifts To */
+.hrtag.accttag { background: #0f766e; }
 /* Office New booking: customer picker (copy details from their last ride) */
 .custpick { position: relative; margin-bottom: 14px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2); }
 .custpick-list { position: absolute; left: 14px; right: 14px; top: calc(100% - 6px); z-index: 30; max-height: 320px; overflow-y: auto; background: var(--surface, #fff); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 10px 30px rgba(0,0,0,.15); padding: 4px; }
